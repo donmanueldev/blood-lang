@@ -1,0 +1,74 @@
+namespace flight
+
+/// Below this many rows the instruments give way to the view.
+priv const ROWS_FOR_BAR: u64 = 4
+priv const METRES: f32 = 18.0
+priv const COMPASS: [str; 8] = ["N", "NE", "E", "SE", "S", "SO", "O", "NO"]
+priv const KEYS: str = "←→ gira  ↑↓ altura  L luz  Q salir "
+
+/// One flight, from a random place over random land. It knows nothing about terminals beyond the
+/// grid it draws on, so the same seed, size and keys always give the same frames.
+pub struct Trip {
+    priv land: Land
+    pub plane: Plane
+    pub clock: Clock
+    priv view: View
+}
+
+pub fn Trip.new(seed: u64, cols: u64, rows: u64) -> Trip {
+    let rng = std.rand.seeded(seed)
+    let land = Land.new(seed)
+    let side = SIDE.to_f32()
+    let x = rng.range_f32(0.0, side)
+    let y = rng.range_f32(0.0, side)
+    let plane = Plane.new(land, x, y, rng.range_f32(0.0, std.f32.TAU))
+    Trip { land, plane, clock: Clock.dawn(), view: view_for(cols, rows) }
+}
+
+priv fn view_for(cols: u64, rows: u64) -> View { View.new(cols, (if rows < ROWS_FOR_BAR { rows } else { rows - 1 }) * 2) }
+
+/// Fits the flight to a new grid size.
+pub fn Trip.resize(mut trip: Trip, cols: u64, rows: u64) { trip.view = view_for(cols, rows) }
+
+pub fn Trip.step(mut trip: Trip) {
+    trip.clock.step()
+    trip.plane.step(trip.land)
+}
+
+/// Paints every cell of `grid`, which must be the size the flight was last given.
+pub fn Trip.draw(mut trip: Trip, mut grid: terminal.Grid) {
+    let light = trip.clock.light()
+    trip.view.render(trip.land, trip.plane, light)
+    for row in 0..trip.view.height / 2 {
+        for x in 0..trip.view.width {
+            // Two pixels to a cell: the upper half block takes the foreground, the rest the background.
+            let top = terminal.hex_color(trip.view.pixel(x, row * 2))
+            let bottom = terminal.hex_color(trip.view.pixel(x, row * 2 + 1))
+            terminal.put_char(mut grid, x, row, std.text.Char('▀'), terminal.style_fg_bg(top, bottom))
+        }
+    }
+    if grid.rows >= ROWS_FOR_BAR { trip.draw_bar(mut grid, light.name) }
+}
+
+/// The instruments on the last row. The keys drop out when they don't fit beside them.
+priv fn Trip.draw_bar(trip: Trip, mut grid: terminal.Grid, light: str) {
+    let row = grid.rows - 1
+    let ground = terminal.hex_color(0x0b0b0d)
+    let plain = terminal.style_fg_bg(terminal.hex_color(0xb4b4bc), ground)
+    let bright = terminal.style_full(terminal.hex_color(0xffffff), ground, terminal.ATTR_BOLD)
+    terminal.fill_rect(mut grid, terminal.rect(0, row, grid.cols, 1), std.text.Char(' '), plain)
+    let metres = std.f32.round(trip.plane.altitude * METRES).to_u64()
+    let end = 0u64
+    for (label, value) in [(" Altura ", "${metres} m"), ("  Rumbo ", compass(trip.plane.heading)), ("  ", light.clone())] {
+        end = terminal.put_str(mut grid, end, row, label, plain)
+        end = terminal.put_str(mut grid, end, row, value, bright)
+    }
+    let keys = std.text.str_width(KEYS)
+    if end + 2 + keys <= grid.cols { let _ = terminal.put_str(mut grid, grid.cols - keys, row, KEYS, plain) }
+}
+
+/// The nearest of the eight winds. Headings are measured from east towards south.
+pub fn compass(heading: f32) -> str {
+    let eighths = std.f32.round(std.f32.rem_euclid(heading, std.f32.TAU) / (std.f32.PI / 4.0)).to_u64()
+    COMPASS[(eighths + 2) % 8].clone()
+}

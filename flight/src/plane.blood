@@ -1,0 +1,94 @@
+namespace flight
+
+@derive(Copy)
+pub enum Stick { Left, Right, Up, Down }
+
+/// Most terminals never say that a key was let go, only that it keeps repeating. A first press
+/// counts for this many frames, long enough for the repeats to begin.
+priv const FIRST_HOLD: u64 = 16
+/// Once a key repeats, each repeat counts for this many, so letting go is felt soon.
+priv const REPEAT_HOLD: u64 = 5
+/// A key let go still counts for this many, or a quick tap would come and go between two frames.
+priv const TAP_HOLD: u64 = 4
+
+priv const SPEED: f32 = 0.75
+priv const CEILING: f32 = 290.0
+/// The plane starts to climb when the land ahead comes within this much of it.
+priv const CLEARANCE: f32 = 16.0
+/// However steep the land, the plane never gets closer than this.
+priv const CLOSEST: f32 = 6.0
+
+/// Where the plane is and what its controls are doing.
+@derive(Copy)
+pub struct Plane {
+    pub x: f32
+    pub y: f32
+    /// Radians from east, turning towards south.
+    pub heading: f32
+    pub altitude: f32
+    /// From -1, turning hard left, to 1, hard right.
+    pub bank: f32
+    /// From -1, diving, to 1, climbing.
+    pub climb: f32
+    priv frames: u64
+    /// Frames left that the turn and the climb count as held, and which way.
+    priv turn_hold: u64
+    priv turn_way: f32
+    priv climb_hold: u64
+    priv climb_way: f32
+}
+
+pub fn Plane.new(land: Land, x: f32, y: f32, heading: f32) -> Plane {
+    let altitude = std.f32.max(150.0, land.height(spot(x, y)) + CLEARANCE)
+    Plane { x, y, heading, altitude, bank: 0.0, climb: 0.0, frames: 0, turn_hold: 0, turn_way: 0.0, climb_hold: 0, climb_way: 0.0 }
+}
+
+pub fn Plane.press(mut plane: Plane, stick: Stick) {
+    let way: f32 = match stick { .Left => -1.0, .Right => 1.0, .Up => 1.0, .Down => -1.0 }
+    if stick is .Left || stick is .Right {
+        plane.turn_hold = if plane.turn_hold > 0 && plane.turn_way == way { REPEAT_HOLD } else { FIRST_HOLD }
+        plane.turn_way = way
+    } else {
+        plane.climb_hold = if plane.climb_hold > 0 && plane.climb_way == way { REPEAT_HOLD } else { FIRST_HOLD }
+        plane.climb_way = way
+    }
+}
+
+/// Lets go of the stick, for the terminals that do report it.
+pub fn Plane.release(mut plane: Plane, stick: Stick) {
+    match stick {
+        .Left => if plane.turn_way < 0.0 { plane.turn_hold = std.num.min(plane.turn_hold, TAP_HOLD) },
+        .Right => if plane.turn_way > 0.0 { plane.turn_hold = std.num.min(plane.turn_hold, TAP_HOLD) },
+        .Up => if plane.climb_way > 0.0 { plane.climb_hold = std.num.min(plane.climb_hold, TAP_HOLD) },
+        .Down => if plane.climb_way < 0.0 { plane.climb_hold = std.num.min(plane.climb_hold, TAP_HOLD) },
+    }
+}
+
+/// Flies one frame. With no key held the plane sways gently on its own.
+pub fn Plane.step(mut plane: Plane, land: Land) {
+    plane.frames = plane.frames + 1
+    let sway = std.f32.sin((plane.frames % 100_000).to_f32() / 190.0) * 0.22
+    let turn = if plane.turn_hold > 0 { plane.turn_way } else { sway }
+    let climb = if plane.climb_hold > 0 { plane.climb_way } else { 0.0 }
+    plane.turn_hold = plane.turn_hold.saturating_sub(1)
+    plane.climb_hold = plane.climb_hold.saturating_sub(1)
+
+    plane.bank = plane.bank + (turn - plane.bank) * 0.06
+    plane.climb = plane.climb + (climb - plane.climb) * 0.08
+    plane.heading = std.f32.rem_euclid(plane.heading + plane.bank * 0.02, std.f32.TAU)
+    let east = std.f32.cos(plane.heading)
+    let south = std.f32.sin(plane.heading)
+    plane.x = std.f32.rem_euclid(plane.x + east * SPEED, SIDE.to_f32())
+    plane.y = std.f32.rem_euclid(plane.y + south * SPEED, SIDE.to_f32())
+
+    plane.altitude = plane.altitude + plane.climb * 1.3
+    let ahead = 0.0f32
+    for i in 0..10 {
+        let away = i.to_f32() * 5.0
+        ahead = std.f32.max(ahead, land.height(spot(plane.x + east * away, plane.y + south * away)))
+    }
+    let safe = ahead + CLEARANCE
+    if plane.altitude < safe { plane.altitude = plane.altitude + (safe - plane.altitude) * 0.08 }
+    let floor = land.height(spot(plane.x, plane.y)) + CLOSEST
+    plane.altitude = std.f32.clamp(plane.altitude, floor, CEILING)
+}

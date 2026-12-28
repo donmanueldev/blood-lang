@@ -1,0 +1,70 @@
+namespace flight
+
+/// How far the light moves in a frame: four lights in about two minutes.
+priv const DAY_STEP: f32 = 0.00111
+
+/// The sky and the light at one time of day.
+priv struct Light {
+    name: str
+    top: [f32; 3]
+    horizon: [f32; 3]
+    /// What the light does to the colours of the land.
+    tint: [f32; 3]
+    /// The sun, or the moon at night.
+    disc: [f32; 3]
+    /// How high the disc hangs, from 0 at the horizon to 1 near the top.
+    disc_height: f32
+    /// 1 when the stars are out.
+    dark: f32
+}
+
+/// Time of day. Whole numbers are dawn, day, dusk and night, and what lies between passes from
+/// one to the next.
+@derive(Copy)
+pub struct Clock { priv time: f32 }
+
+/// The first light of a flight: dawn, a while before it brightens.
+pub fn Clock.dawn() -> Clock { Clock { time: 0.35 } }
+
+pub fn Clock.step(mut clock: Clock) { clock.time = std.f32.rem_euclid(clock.time + DAY_STEP, 4.0) }
+
+/// Jumps to the start of the next light.
+pub fn Clock.skip(mut clock: Clock) { clock.time = std.f32.rem_euclid(std.f32.floor(clock.time) + 1.0, 4.0) + 0.2 }
+
+/// The light right now. Each one holds, then fades into the next.
+pub fn Clock.light(clock: Clock) -> Light {
+    let now = std.num.min(clock.time.to_u64(), 3)
+    let fade = ease(std.f32.max(0.0, (clock.time - now.to_f32() - 0.6) / 0.4))
+    let from = light_of(now)
+    let to = light_of((now + 1) % 4)
+    Light {
+        name: if fade > 0.5 { to.name.clone() } else { from.name.clone() },
+        top: blend(from.top, to.top, fade),
+        horizon: blend(from.horizon, to.horizon, fade),
+        tint: blend(from.tint, to.tint, fade),
+        disc: blend(from.disc, to.disc, fade),
+        disc_height: from.disc_height * (1.0 - fade) + to.disc_height * fade,
+        dark: from.dark * (1.0 - fade) + to.dark * fade,
+    }
+}
+
+priv fn light_of(index: u64) -> Light {
+    match index {
+        0 => Light {
+            name: "Amanecer", top: rgb(0x4a5c96), horizon: rgb(0xfab68c), tint: [1.02, 0.86, 0.8],
+            disc: rgb(0xffe2b4), disc_height: 0.12, dark: 0.0,
+        },
+        1 => Light {
+            name: "Día", top: rgb(0x2e78ce), horizon: rgb(0xb6dcf2), tint: [1.0, 1.0, 1.0],
+            disc: rgb(0xfffae1), disc_height: 0.8, dark: 0.0,
+        },
+        2 => Light {
+            name: "Atardecer", top: rgb(0x3c2c6e), horizon: rgb(0xff8448), tint: [1.02, 0.7, 0.58],
+            disc: rgb(0xffd278), disc_height: 0.1, dark: 0.0,
+        },
+        _ => Light {
+            name: "Noche", top: rgb(0x06091c), horizon: rgb(0x1c264e), tint: [0.26, 0.33, 0.52],
+            disc: rgb(0xe2e8f5), disc_height: 0.5, dark: 1.0,
+        },
+    }
+}

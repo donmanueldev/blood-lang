@@ -1,0 +1,27 @@
+namespace flight
+
+priv const USAGE: str = """
+    usage: flight
+
+    Flies over endless mountains on the whole terminal.
+    Arrow keys steer, L changes the light, and q, Esc or Ctrl-C leaves.
+
+    """
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
+        std.sys.Stdio.write_out(USAGE)?
+        return 0
+    }
+    if args.len() > 0 {
+        std.sys.Stdio.write_err_bytes(USAGE)?
+        return 2
+    }
+    provide { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+        try { play()?; 0 } catch {
+            PlayError.NotATerminal => { std.sys.Stdio.write_err_bytes("flight: run this in a terminal, not through a pipe\n")?; 1 }
+            PlayError.Terminal { code } => { std.sys.Stdio.write_err_bytes("flight: lost the terminal (error ${code})\n")?; 1 }
+        }
+    }
+}
