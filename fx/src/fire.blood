@@ -1,0 +1,95 @@
+namespace fx
+
+/// Coldest to hottest, evenly spaced.
+priv const FLAME: [u32; 6] = [0x000000, 0x3d0708, 0xa81f06, 0xf0640f, 0xffb833, 0xfff4cc]
+/// Heat is drawn in this many steps, so neighbouring cells often share a colour and a frame
+/// takes fewer bytes to send.
+priv const SHADES: u64 = 48
+/// How much of the height an average flame climbs before it goes out.
+priv const REACH: f32 = 0.7
+
+/// A burning bottom edge. Heat rises one pixel a step, drifting sideways and cooling at random.
+pub struct Fire {
+    priv width: u64
+    priv height: u64
+    /// Row by row from the top, 0 is cold and 1 is the hottest.
+    priv heat: Vec<f32>
+    /// Fuel under each column. It wanders, which is what makes the flames lick.
+    priv fuel: Vec<f32>
+    priv shades: Vec<u32>
+}
+
+pub fn Fire.new(cols: u64, rows: u64) -> Fire {
+    let last = (SHADES - 1).to_f32()
+    let height = rows * 2
+    Fire {
+        width: cols, height,
+        heat: Vec.filled<f32>(cols * height, 0.0),
+        fuel: Vec.filled<f32>(cols, 0.8),
+        shades: [flame_color(i.to_f32() / last) for i in 0..SHADES],
+    }
+}
+
+impl Effect for Fire {
+    /// Keeps what is burning: columns stay put and rows stay the same distance from the bottom.
+    fn resize(mut fire: Self, cols: u64, rows: u64, mut _rng: std.rand.Rng) {
+        let next = Fire.new(cols, rows)
+        let shared_width = std.num.min(fire.width, next.width)
+        let shared_height = std.num.min(fire.height, next.height)
+        for up in 1..shared_height + 1 {
+            let from = (fire.height - up) * fire.width
+            let to = (next.height - up) * next.width
+            for x in 0..shared_width { next.heat[to + x] = fire.heat[from + x] }
+        }
+        for x in 0..shared_width { next.fuel[x] = fire.fuel[x] }
+        fire = next
+    }
+
+    fn step(mut fire: Self, mut rng: std.rand.Rng) {
+        let width = fire.width
+        if width == 0 || fire.height == 0 { return }
+        let most_loss = 2.0 / (REACH * fire.height.to_f32())
+        // Top to bottom, so each row reads the one below it before that one changes.
+        for y in 0..fire.height - 1 {
+            for x in 0..width {
+                let heat = fire.heat[(y + 1) * width + x]
+                let drift = rng.below(3)
+                let to = std.num.min((x + drift).saturating_sub(1), width - 1)
+                fire.heat[y * width + to] = std.f32.max(0.0, heat - rng.unit_f32() * most_loss)
+            }
+        }
+        for x in 0..width {
+            let fuel = std.f32.clamp(fire.fuel[x] + rng.range_f32(-0.12, 0.12), 0.55, 1.0)
+            fire.fuel[x] = fuel
+            fire.heat[(fire.height - 1) * width + x] = fuel
+        }
+    }
+
+    fn draw(fire: Self, mut grid: terminal.Grid) {
+        for row in 0..fire.height / 2 {
+            for x in 0..fire.width {
+                put_pixels(mut grid, x, row, fire.color_at(x, row * 2), fire.color_at(x, row * 2 + 1))
+            }
+        }
+    }
+}
+
+/// The colour of a pixel, softened with the ones beside and below it: the bare simulation is all
+/// speckles.
+priv fn Fire.color_at(fire: Fire, x: u64, y: u64) -> u32 {
+    let row = y * fire.width
+    let below = std.num.min(y + 1, fire.height - 1) * fire.width
+    let left = x.saturating_sub(1)
+    let right = std.num.min(x + 1, fire.width - 1)
+    let near = fire.heat[row + left] + fire.heat[row + right] + fire.heat[below + x]
+    let far = fire.heat[below + left] + fire.heat[below + right]
+    let heat = (fire.heat[row + x] * 2.0 + near * 1.5 + far) / 8.5
+    let shade = (heat * (SHADES - 1).to_f32()).to_u64()
+    fire.shades[std.num.min(shade, SHADES - 1)]
+}
+
+priv fn flame_color(heat: f32) -> u32 {
+    let at = heat * (FLAME.len() - 1).to_f32()
+    let from = std.num.min(at.to_u64(), FLAME.len() - 2)
+    blend(FLAME[from], FLAME[from + 1], at - from.to_f32())
+}

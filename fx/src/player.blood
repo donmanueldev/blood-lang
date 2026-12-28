@@ -1,0 +1,81 @@
+namespace fx
+
+priv const FRAME_NS: u64 = 33_333_333
+
+/// Why the show could not go on.
+@derive(Copy)
+pub enum PlayError { NotATerminal, Terminal { code: i32 } }
+
+/// Runs an effect on the whole terminal until q, Esc or Ctrl-C, then puts the terminal back.
+pub fn play(kind: Kind)
+    needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env }
+    fails { PlayError }
+{
+    let host = terminal.Host.open_options(terminal.HostOptions { mouse: false })
+    let on_terminal = host.is_tty()
+    if on_terminal {
+        let size = host.size()
+        let cols = size.ws_col.to_u64()
+        let rows = size.ws_row.to_u64()
+        let rng = std.rand.seeded(host.now())
+        match kind {
+            .Fire => run(mut host, Fire.new(cols, rows), mut rng),
+            .Rain => run(mut host, Rain.new(cols, rows, mut rng), mut rng),
+            .Donut => run(mut host, Donut.new(cols, rows), mut rng),
+        }
+    }
+    let code = terminal.Host.close(move host)
+    if !on_terminal { fail PlayError.NotATerminal }
+    if code != 0 { fail PlayError.Terminal { code } }
+}
+
+priv fn run<E: Effect>(mut host: terminal.Host, move effect: E, mut rng: std.rand.Rng)
+    needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env }
+{
+    let size = host.size()
+    let screen = terminal.Screen.from_caps(terminal.caps_from_env(), ui.tokens.Theme.Dark, size.ws_col, size.ws_row)
+    terminal.hide_cursor(mut screen.grid)
+    let cols = size.ws_col.to_u64()
+    let rows = size.ws_row.to_u64()
+    let input: [u8; 4096] = [0; 4096]
+    let frame = 0u64
+    let due = host.now()
+    loop {
+        if screen.grid.cols != cols || screen.grid.rows != rows {
+            cols = screen.grid.cols
+            rows = screen.grid.rows
+            effect.resize(cols, rows, mut rng)
+            // Paint now rather than at the next frame, or the new space flashes empty.
+            due = host.now()
+        }
+        let bytes = 0u64
+        let now = host.now()
+        if now >= due {
+            effect.step(mut rng)
+            effect.draw(mut screen.grid)
+            frame = frame + 1
+            bytes = screen.present(frame)
+            // A slow frame pushes the next one back instead of leaving a queue to catch up on.
+            due = std.num.max(due + FRAME_NS, now + FRAME_NS / 4)
+        }
+        if !host.show(mut screen, bytes) { return }
+        let got = host.read(screen.wait_deadline(due), mut input)
+        if got < 0 { return }
+        screen.keys_from_host(host)
+        loop {
+            let event = screen.read_event(input[0..got.to_u64()])
+            if event is .None { break }
+            if is_quit(event) { return }
+        }
+    }
+}
+
+/// Whether `event` is a press of q, Esc or Ctrl-C.
+pub fn is_quit(event: terminal.Event) -> bool {
+    if event is .Key { code, mods, kind, .. } {
+        if kind == terminal.KEY_RELEASE { return false }
+        code == terminal.KEY_ESCAPE || event.types('q') || (code == 'c' && mods == terminal.MOD_CTRL)
+    } else {
+        false
+    }
+}
