@@ -1,0 +1,36 @@
+/// What the app does with links. Everything outside this folder goes through these functions.
+namespace shortlinks.links
+
+priv const RANDOM_ATTEMPTS: u64 = 5
+
+/// Shortens `url`. Without a `code`, picks a random one.
+pub fn create(url: str, code: Option<str>) -> Link needs {
+    sql.Db, std.sys.Clock, std.sys.Random
+} fails { Error } {
+    let target = check_url(url)?
+    if code is .Some(chosen) {
+        check_code(chosen)?
+        return insert(chosen, target)? ?? fail Error.CodeTaken
+    }
+    for _ in 0..RANDOM_ATTEMPTS {
+        if insert(random_code()?, target)? is .Some(link) { return link }
+    }
+    fail Error.NoFreeCode
+}
+
+/// The link under `code`, without counting a visit.
+pub fn get(code: str) -> Link needs { sql.Db } fails { Error } {
+    find(code)? ?? fail Error.NotFound
+}
+
+/// The newest [[LIST_LIMIT]] links, newest first.
+pub fn list() -> Vec<Link> needs { sql.Db } fails { Error } { newest(LIST_LIMIT)? }
+
+/// Counts a visit to `code` and returns its link.
+pub fn visit(code: str) -> Link needs { sql.Db } fails { Error } {
+    count_visit(code)? ?? fail Error.NotFound
+}
+
+pub fn remove(code: str) needs { sql.Db } fails { Error } {
+    if !delete(code)? { fail Error.NotFound }
+}

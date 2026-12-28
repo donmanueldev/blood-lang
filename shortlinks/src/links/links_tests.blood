@@ -1,0 +1,47 @@
+/// The link rules against in-memory SQLite, with no HTTP involved.
+namespace shortlinks.links
+
+priv bundle Bench = { std.sys.Clock.Fixed, std.sys.Random.Live }
+
+test "visits are counted one by one and reading a link adds none" {
+    provide { Bench, sql.sqlite.MemoryWith(migrations: migrations()) } {
+        let _ = create("https://example.com", .Some("abc"))?
+        assert visit("abc")?.hits == 1
+        assert visit("abc")?.hits == 2
+        assert get("abc")?.hits == 2
+    }
+}
+
+test "a taken code fails and keeps the first link" {
+    provide { Bench, sql.sqlite.MemoryWith(migrations: migrations()) } {
+        let _ = create("https://one.example", .Some("same"))?
+        assert (try create("https://two.example", .Some("same"))) is .Err(.CodeTaken)
+        assert get("same")?.url == "https://one.example/"
+    }
+}
+
+test "codes differ by case" {
+    provide { Bench, sql.sqlite.MemoryWith(migrations: migrations()) } {
+        let _ = create("https://upper.example", .Some("ABC"))?
+        let _ = create("https://lower.example", .Some("abc"))?
+        assert get("ABC")?.url == "https://upper.example/"
+        assert get("abc")?.url == "https://lower.example/"
+    }
+}
+
+test "a missing link fails the same way everywhere" {
+    provide { Bench, sql.sqlite.MemoryWith(migrations: migrations()) } {
+        assert (try get("nope")) is .Err(.NotFound)
+        assert (try visit("nope")) is .Err(.NotFound)
+        assert (try remove("nope")) is .Err(.NotFound)
+    }
+}
+
+test "the list stops at its limit" {
+    provide { Bench, sql.sqlite.MemoryWith(migrations: migrations()) } {
+        for i in 0..LIST_LIMIT + 1 { let _ = create("https://example.com/$i", .Some("n-$i"))? }
+        let links = list()?
+        assert links.len() == LIST_LIMIT
+        assert links[0].code == "n-$LIST_LIMIT"
+    }
+}

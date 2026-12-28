@@ -1,0 +1,46 @@
+/// Starts the server: opens the database, applies migrations and serves until Ctrl-C.
+namespace shortlinks
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            let config = Config.from_env()?
+            provide {
+                sql.sqlite.Open(config.db, .{}),
+                shortlinks.api.Links.Live(config.base_url),
+                shortlinks.redirects.Redirects.Live,
+                App.Live,
+                App.Http.App,
+            } {
+                let _ = sql.migrate(shortlinks.links.migrations())?
+                serve(config)
+            }
+        } catch {
+            BadConfig { detail } => stop(detail),
+            e => stop("database error: $e"),
+        }
+    }
+}
+
+/// Serves until Ctrl-C or a TERM signal, then lets open requests finish. Returns the exit status.
+priv fn serve(config: Config) -> u8 needs {
+    http.App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio
+} {
+    try {
+        let listener = http.listen(config.port)?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer signals.close() ?? ()
+        std.sys.Stdio.eprintln("shortlinks: ${config.base_url} (database: ${config.db})")
+        http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })?
+        0
+    } catch {
+        std.sys.IoError { path, kind } => stop("i/o error: $kind $path"),
+        e => stop("route error: $e"),
+    }
+}
+
+priv fn stop(why: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("shortlinks: $why")
+    1
+}

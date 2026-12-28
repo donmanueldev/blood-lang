@@ -1,0 +1,21 @@
+/// A short link and the ways handling one can fail.
+namespace shortlinks.links
+
+@derive(sql.Row, Eq, Show)
+pub struct Link {
+    pub code: str,
+    pub url: str,
+    pub hits: u64,
+    pub created_at: str,
+}
+
+@derive(Eq, Show)
+pub enum Error {
+    /// Input we refuse, with a message meant for the person who sent it.
+    Invalid { detail: str },
+    CodeTaken,
+    NotFound,
+    /// Every random code we tried was taken, or the system gave us no randomness.
+    NoFreeCode,
+    Storage { cause: sql.Error },
+}

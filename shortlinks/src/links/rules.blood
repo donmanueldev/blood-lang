@@ -1,0 +1,50 @@
+/// What counts as a valid target URL and short code.
+namespace shortlinks.links
+
+pub const MAX_URL_LEN: u64 = 2048
+pub const MIN_CODE_LEN: u64 = 3
+pub const MAX_CODE_LEN: u64 = 32
+pub const RANDOM_CODE_LEN: u64 = 7
+
+priv const ALPHABET: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+
+/// Normalizes `raw` and returns it if it is safe to redirect to. Only `http` and `https` pass, so
+/// a link can't carry `javascript:` or `file:`.
+pub fn check_url(raw: str) -> str fails { Error } {
+    if raw.len() > MAX_URL_LEN { fail Error.Invalid { detail: "url is longer than $MAX_URL_LEN bytes" } }
+    let url = std.url.parse(raw) ?? fail Error.Invalid { detail: "url is not a valid absolute URL" }
+    if url.scheme != "http" && url.scheme != "https" {
+        fail Error.Invalid { detail: "url must start with http:// or https://" }
+    }
+    if url.host.is_empty() { fail Error.Invalid { detail: "url has no host" } }
+    if !url.userinfo.is_empty() { fail Error.Invalid { detail: "url must not contain a user or password" } }
+    // Percent-encoding can make the stored form longer than what was sent.
+    if url.text.len() > MAX_URL_LEN { fail Error.Invalid { detail: "url is longer than $MAX_URL_LEN bytes" } }
+    url.text.clone()
+}
+
+/// Checks a code the caller picked.
+priv fn check_code(code: str) fails { Error } {
+    if code.len() < MIN_CODE_LEN || code.len() > MAX_CODE_LEN {
+        fail Error.Invalid { detail: "code must have $MIN_CODE_LEN to $MAX_CODE_LEN characters" }
+    }
+    let bytes: [u8] = code
+    for b in bytes {
+        if !is_code_byte(b) { fail Error.Invalid { detail: "code can only have letters, digits, - and _" } }
+    }
+    if code == "api" { fail Error.Invalid { detail: "code is reserved" } }
+}
+
+priv fn is_code_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
+}
+
+/// A random code of [[RANDOM_CODE_LEN]] letters and digits.
+priv fn random_code() -> str needs { std.sys.Random } fails { Error } {
+    let code = ""
+    for _ in 0..RANDOM_CODE_LEN {
+        let at = std.rand.below(62) ?? fail Error.NoFreeCode
+        code.push(ALPHABET[at..at + 1])
+    }
+    code
+}

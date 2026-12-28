@@ -1,0 +1,34 @@
+/// Settings, read once at startup.
+namespace shortlinks
+
+pub struct Config {
+    pub port: u16,
+    pub db: str,
+    pub base_url: str,
+}
+
+@derive(Eq, Show)
+pub struct BadConfig { pub detail: str }
+
+/// Reads `PORT`, `LINKS_DB` and `BASE_URL`, each with a local default.
+pub fn Config.from_env() -> Config needs { std.sys.Env } fails { BadConfig } {
+    let port: u16 = 8080
+    if std.sys.Env.var_non_empty("PORT") is .Some(raw) {
+        let n = std.num.parse_u64(raw) ?? 0
+        if n == 0 || n > 65535 { fail BadConfig { detail: "PORT must be a number from 1 to 65535" } }
+        port = n.to_u16()
+    }
+    let base_url = "http://localhost:$port"
+    if std.sys.Env.var_non_empty("BASE_URL") is .Some(raw) {
+        let url = shortlinks.links.check_url(raw) ?? fail BadConfig { detail: "BASE_URL must be an http or https URL" }
+        base_url = trim_slashes(url)
+    }
+    Config { port, db: std.sys.Env.var_non_empty("LINKS_DB") ?? "shortlinks.db", base_url }
+}
+
+/// `short_url` adds its own `/`, so `BASE_URL` must not end in one.
+priv fn trim_slashes(url: str) -> str {
+    let end = url.len()
+    while end > 0 && url.byte(end - 1) == '/' { end -= 1 }
+    url[0..end].clone()
+}

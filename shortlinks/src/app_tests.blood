@@ -1,9 +1,9 @@
-/// The API end to end over in-memory SQLite, without opening a socket.
+/// The whole app over in-memory SQLite, without opening a socket.
 namespace shortlinks
 
 priv const BASE: str = "http://sho.rt"
 
-priv fn api() -> Links.Http.Client { Links.Http.Client { base: "http://local" } }
+priv fn api() -> shortlinks.api.Links.Http.Client { shortlinks.api.Links.Http.Client { base: "http://local" } }
 
 /// Sends a raw request, for answers the typed client turns into failures.
 priv fn send(method: http.Method, path: str, body: str) -> http.ClientResponse needs { http.Call } fails { http.ClientError } {
@@ -12,12 +12,13 @@ priv fn send(method: http.Method, path: str, body: str) -> http.ClientResponse n
 }
 
 priv bundle Bench = {
-    std.sys.Clock.Fixed, std.sys.Random.Live, std.sys.Stdio.Null, Links.Http.App, http.Call.Loopback,
+    std.sys.Clock.Fixed, std.sys.Random.Live, std.sys.Stdio.Null,
+    shortlinks.redirects.Redirects.Live, App.Live, App.Http.App, http.Call.Loopback,
 }
 
 test "a link with a chosen code can be created and read back" {
-    provide { Bench, sql.sqlite.MemoryWith(migrations: migrations()), Links.Sql(BASE) } {
-        let made = api().add(Link.Draft { url: "https://blood-lang.org/docs?q=1", code: .Some("docs") })?
+    provide { Bench, sql.sqlite.MemoryWith(migrations: shortlinks.links.migrations()), shortlinks.api.Links.Live(BASE) } {
+        let made = api().add(shortlinks.api.Link.Draft { url: "https://blood-lang.org/docs?q=1", code: .Some("docs") })?
         assert made.code == "docs"
         assert made.short_url == "http://sho.rt/docs"
         assert made.url == "https://blood-lang.org/docs?q=1"
@@ -27,20 +28,20 @@ test "a link with a chosen code can be created and read back" {
 }
 
 test "a link without a code gets a random one" {
-    provide { Bench, sql.sqlite.MemoryWith(migrations: migrations()), Links.Sql(BASE) } {
+    provide { Bench, sql.sqlite.MemoryWith(migrations: shortlinks.links.migrations()), shortlinks.api.Links.Live(BASE) } {
         let made = send(.Post, "/api/links", r#"{"url":"https://example.com"}"#)?
         assert made.status == 201
-        let link = made.json<Link>()?
-        assert link.code.len() == RANDOM_CODE_LEN
+        let link = made.json<shortlinks.api.Link>()?
+        assert link.code.len() == shortlinks.links.RANDOM_CODE_LEN
         assert link.url == "https://example.com/"
-        let other = api().add(Link.Draft { url: "https://example.com" })?
+        let other = api().add(shortlinks.api.Link.Draft { url: "https://example.com" })?
         assert other.code != link.code
     }
 }
 
 test "following a link redirects and counts the visit" {
-    provide { Bench, sql.sqlite.MemoryWith(migrations: migrations()), Links.Sql(BASE) } {
-        let _ = api().add(Link.Draft { url: "https://example.com/a", code: .Some("abc") })?
+    provide { Bench, sql.sqlite.MemoryWith(migrations: shortlinks.links.migrations()), shortlinks.api.Links.Live(BASE) } {
+        let _ = api().add(shortlinks.api.Link.Draft { url: "https://example.com/a", code: .Some("abc") })?
         let first = send(.Get, "/abc", "")?
         assert first.status == 302
         assert first.headers.get("Location") == .Some("https://example.com/a")
@@ -51,8 +52,8 @@ test "following a link redirects and counts the visit" {
 }
 
 test "a HEAD request sees the redirect without counting as a visit" {
-    provide { Bench, sql.sqlite.MemoryWith(migrations: migrations()), Links.Sql(BASE) } {
-        let _ = api().add(Link.Draft { url: "https://example.com/a", code: .Some("abc") })?
+    provide { Bench, sql.sqlite.MemoryWith(migrations: shortlinks.links.migrations()), shortlinks.api.Links.Live(BASE) } {
+        let _ = api().add(shortlinks.api.Link.Draft { url: "https://example.com/a", code: .Some("abc") })?
         let seen = send(.Head, "/abc", "")?
         assert seen.status == 302
         assert seen.headers.get("Location") == .Some("https://example.com/a")
@@ -61,15 +62,15 @@ test "a HEAD request sees the redirect without counting as a visit" {
 }
 
 test "a taken code answers 409 and keeps the first link" {
-    provide { Bench, sql.sqlite.MemoryWith(migrations: migrations()), Links.Sql(BASE) } {
-        let _ = api().add(Link.Draft { url: "https://one.example", code: .Some("same") })?
+    provide { Bench, sql.sqlite.MemoryWith(migrations: shortlinks.links.migrations()), shortlinks.api.Links.Live(BASE) } {
+        let _ = api().add(shortlinks.api.Link.Draft { url: "https://one.example", code: .Some("same") })?
         assert send(.Post, "/api/links", r#"{"url":"https://two.example","code":"same"}"#)?.status == 409
         assert api().get("same")?.url == "https://one.example/"
     }
 }
 
 test "bad input answers 422 with the reason and saves nothing" {
-    provide { Bench, sql.sqlite.MemoryWith(migrations: migrations()), Links.Sql(BASE) } {
+    provide { Bench, sql.sqlite.MemoryWith(migrations: shortlinks.links.migrations()), shortlinks.api.Links.Live(BASE) } {
         let bad_url = send(.Post, "/api/links", r#"{"url":"javascript:alert(1)"}"#)?
         assert bad_url.status == 422
         assert bad_url.text()?.contains("http:// or https://")
@@ -82,7 +83,7 @@ test "bad input answers 422 with the reason and saves nothing" {
 }
 
 test "unknown codes answer 404" {
-    provide { Bench, sql.sqlite.MemoryWith(migrations: migrations()), Links.Sql(BASE) } {
+    provide { Bench, sql.sqlite.MemoryWith(migrations: shortlinks.links.migrations()), shortlinks.api.Links.Live(BASE) } {
         assert send(.Get, "/nope", "")?.status == 404
         assert send(.Get, "/api/links/nope", "")?.status == 404
         assert send(.Delete, "/api/links/nope", "")?.status == 404
@@ -90,17 +91,17 @@ test "unknown codes answer 404" {
 }
 
 test "a deleted link stops redirecting" {
-    provide { Bench, sql.sqlite.MemoryWith(migrations: migrations()), Links.Sql(BASE) } {
-        let _ = api().add(Link.Draft { url: "https://example.com", code: .Some("gone") })?
+    provide { Bench, sql.sqlite.MemoryWith(migrations: shortlinks.links.migrations()), shortlinks.api.Links.Live(BASE) } {
+        let _ = api().add(shortlinks.api.Link.Draft { url: "https://example.com", code: .Some("gone") })?
         api().remove("gone")?
         assert send(.Get, "/gone", "")?.status == 404
     }
 }
 
 test "links are listed newest first" {
-    provide { Bench, sql.sqlite.MemoryWith(migrations: migrations()), Links.Sql(BASE) } {
+    provide { Bench, sql.sqlite.MemoryWith(migrations: shortlinks.links.migrations()), shortlinks.api.Links.Live(BASE) } {
         for code in ["one", "two", "three"] {
-            let _ = api().add(Link.Draft { url: "https://example.com/$code", code: .Some(code.clone()) })?
+            let _ = api().add(shortlinks.api.Link.Draft { url: "https://example.com/$code", code: .Some(code.clone()) })?
         }
         let codes = [link.code.clone() for link in api().list()?]
         assert std.text.join(codes, " ") == "three two one"
@@ -111,7 +112,8 @@ test "running out of free random codes answers 503 instead of looping" {
     // Random.Fixed always yields the same bytes, so every attempt picks the same code.
     provide {
         std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Null,
-        sql.sqlite.MemoryWith(migrations: migrations()), Links.Sql(BASE), Links.Http.App, http.Call.Loopback,
+        sql.sqlite.MemoryWith(migrations: shortlinks.links.migrations()), shortlinks.api.Links.Live(BASE),
+        shortlinks.redirects.Redirects.Live, App.Live, App.Http.App, http.Call.Loopback,
     } {
         let body = r#"{"url":"https://example.com"}"#
         assert send(.Post, "/api/links", body)?.status == 201
@@ -122,7 +124,7 @@ test "running out of free random codes answers 503 instead of looping" {
 
 test "a database failure answers 500 without leaking the cause" {
     // No migrations, so the table doesn't exist.
-    provide { Bench, sql.sqlite.Memory, Links.Sql(BASE) } {
+    provide { Bench, sql.sqlite.Memory, shortlinks.api.Links.Live(BASE) } {
         let failed = send(.Get, "/api/links", "")?
         assert failed.status == 500
         assert failed.text()?.contains("the link store failed")

@@ -1,0 +1,28 @@
+/// The short links themselves: `/{code}` sends the visitor on.
+namespace shortlinks.redirects
+
+@derive(http.Api)
+@http.Api(description: "Redirects")
+pub service Redirects {
+    @http.get(path: "/{code}")
+    fn follow(code: str) -> http.Response fails { http.Answered }
+
+    /// Without this, the router answers HEAD through `follow`, and link previews count as visits.
+    @http.head(path: "/{code}")
+    fn peek(code: str) -> http.Response fails { http.Answered }
+}
+
+pub layer Redirects.Live: Redirects needs { sql.Db, std.sys.Stdio } {
+    fn follow(code: str) -> http.Response fails { http.Answered } {
+        try { redirect(shortlinks.links.visit(code)?) } catch { e => fail shortlinks.problem(e) }
+    }
+
+    fn peek(code: str) -> http.Response fails { http.Answered } {
+        try { redirect(shortlinks.links.get(code)?) } catch { e => fail shortlinks.problem(e) }
+    }
+}
+
+// 302 and no-store: a browser that remembered the redirect would skip us, and the visit count.
+priv fn redirect(link: shortlinks.links.Link) -> http.Response {
+    http.Response.empty(302).with_header("Location", link.url).with_header("Cache-Control", "no-store")
+}

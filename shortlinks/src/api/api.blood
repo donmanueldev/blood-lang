@@ -1,0 +1,65 @@
+/// The JSON API under `/api/links`.
+namespace shortlinks.api
+
+/// A short link as API callers see it.
+@derive(std.Json, Eq, Show)
+pub struct Link {
+    pub code: str,
+    pub short_url: str,
+    pub url: str,
+    pub hits: u64,
+    pub created_at: str,
+}
+
+/// The body of `POST /api/links`. Without `code`, the API picks a random one.
+@derive(std.Json)
+pub struct Link.Draft {
+    pub url: str,
+    pub code: Option<str> = .None,
+}
+
+@derive(http.Api)
+@http.Api(prefix: "/api/links", description: "Short links")
+pub service Links {
+    @http.post(path: "/", status: 201)
+    @http.body(draft)
+    fn add(draft: Link.Draft) -> Link fails { http.Answered }
+
+    @http.get(path: "/")
+    fn list() -> Vec<Link> fails { http.Answered }
+
+    @http.get(path: "/{code}")
+    fn get(code: str) -> Link fails { http.Answered }
+
+    @http.delete(path: "/{code}")
+    fn remove(code: str) -> () fails { http.Answered }
+}
+
+/// `base_url` goes in front of each code to form `short_url`.
+pub layer Links.Live(base_url: str): Links needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    fn add(draft: Link.Draft) -> Link fails { http.Answered } {
+        try { to_json(shortlinks.links.create(draft.url, draft.code)?, base_url) } catch { e => fail shortlinks.problem(e) }
+    }
+
+    fn list() -> Vec<Link> fails { http.Answered } {
+        try { [to_json(link, base_url) for link in shortlinks.links.list()?] } catch { e => fail shortlinks.problem(e) }
+    }
+
+    fn get(code: str) -> Link fails { http.Answered } {
+        try { to_json(shortlinks.links.get(code)?, base_url) } catch { e => fail shortlinks.problem(e) }
+    }
+
+    fn remove(code: str) -> () fails { http.Answered } {
+        try { shortlinks.links.remove(code)? } catch { e => fail shortlinks.problem(e) }
+    }
+}
+
+priv fn to_json(link: shortlinks.links.Link, base_url: str) -> Link {
+    Link {
+        code: link.code.clone(),
+        short_url: "$base_url/${link.code}",
+        url: link.url.clone(),
+        hits: link.hits,
+        created_at: link.created_at.clone(),
+    }
+}

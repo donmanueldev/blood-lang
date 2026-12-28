@@ -39,12 +39,22 @@ Unknown codes answer `404`. Codes have 3 to 32 letters, digits, `-` or `_`. URLs
 
 ## Work on it
 
-| File | Contents |
-|---|---|
-| `api.blood` | Routes, JSON shapes and error answers |
-| `rules.blood` | Valid URLs and codes |
-| `store.blood` | Schema and queries |
-| `main.blood` | Settings and startup |
+```
+src/
+  main.blood        Startup: opens the database, migrates and serves
+  config.blood      Settings from the environment
+  app.blood         Joins the routes of every part below
+  problem.blood     How each failure is answered over HTTP
+  links/            What the app does with links. Knows nothing about HTTP
+    link.blood        A link and its errors
+    links.blood       Create, get, list, visit and remove
+    rules.blood       Valid URLs and codes
+    store.blood       Schema and queries, private to this folder
+  api/              The JSON API under /api/links
+  redirects/        /{code}, the short links themselves
+```
+
+`api/` and `redirects/` call `links/`, never the other way around, and only `links/` runs SQL.
 
 ```sh
 blood test

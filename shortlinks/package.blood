@@ -1,6 +1,7 @@
 Package {
     name: "shortlinks"
     version: "0.1.0"
+    src: "src"
     entry: "shortlinks.main"
     toolchain: "0.0.26"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]

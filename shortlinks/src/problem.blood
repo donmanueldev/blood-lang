@@ -1,0 +1,17 @@
+/// How each failure is answered over HTTP, for the API and the redirects alike.
+namespace shortlinks
+
+/// Logs storage causes for the operator. The caller only learns that the store failed.
+pub fn problem(e: shortlinks.links.Error) -> http.Answered needs { std.sys.Stdio } {
+    let (status, detail): (u16, str) = match e {
+        .Invalid { detail } => (422, detail.clone())
+        .CodeTaken => (409, "code is already taken")
+        .NotFound => (404, "no link has that code")
+        .NoFreeCode => (503, "could not find a free code, try again")
+        .Storage { cause } => {
+            std.sys.Stdio.eprintln("shortlinks: database error: $cause")
+            (500, "the link store failed")
+        }
+    }
+    http.Answered { answer: http.problem(status, detail) }
+}

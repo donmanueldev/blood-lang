@@ -1,4 +1,4 @@
-namespace shortlinks
+namespace shortlinks.links
 
 priv fn url_ok(raw: str) -> bool { (try check_url(raw)).is_ok() }
 
