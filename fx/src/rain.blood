@@ -1,0 +1,88 @@
+namespace fx
+
+/// Half-width katakana, one cell each.
+priv const FIRST_KANA: u32 = 0xff66
+priv const KANA: u64 = 56
+priv const DIGITS: u64 = 10
+priv const HEAD: u32 = 0xdcffe6
+priv const BRIGHT: u32 = 0x2ee66b
+priv const DIM: u32 = 0x02200f
+
+/// One stream of glyphs falling down a column.
+@derive(Copy)
+priv struct Drop {
+    /// Row of the leading glyph. Above the screen while it is negative.
+    head: f32
+    /// Rows a step.
+    speed: f32
+    tail: f32
+}
+
+/// Streams of green glyphs, one to a column. The glyphs stay where they are and change now and
+/// then; what falls is the light on them.
+pub struct Rain {
+    priv cols: u64
+    priv rows: u64
+    /// Row by row from the top.
+    priv glyphs: Vec<u32>
+    priv drops: Vec<Drop>
+}
+
+pub fn Rain.new(cols: u64, rows: u64, mut rng: std.rand.Rng) -> Rain {
+    let height = rows.to_f32()
+    Rain {
+        cols, rows,
+        glyphs: [random_glyph(mut rng) for _ in 0..cols * rows],
+        drops: [random_drop(rows, rng.range_f32(-height, height), mut rng) for _ in 0..cols],
+    }
+}
+
+impl Effect for Rain {
+    /// Keeps the streams of the columns that remain.
+    fn resize(mut rain: Self, cols: u64, rows: u64, mut rng: std.rand.Rng) {
+        let next = Rain.new(cols, rows, mut rng)
+        for x in 0..std.num.min(rain.cols, cols) { next.drops[x] = rain.drops[x] }
+        rain = next
+    }
+
+    fn step(mut rain: Self, mut rng: std.rand.Rng) {
+        if rain.cols == 0 || rain.rows == 0 { return }
+        let height = rain.rows.to_f32()
+        for x in 0..rain.cols {
+            let drop = rain.drops[x]
+            drop.head = drop.head + drop.speed
+            if drop.head - drop.tail > height {
+                drop = random_drop(rain.rows, rng.range_f32(-height * 0.6, 0.0), mut rng)
+            }
+            rain.drops[x] = drop
+        }
+        for _ in 0..rain.glyphs.len() / 60 + 1 {
+            let at = rng.below(rain.glyphs.len())
+            rain.glyphs[at] = random_glyph(mut rng)
+        }
+    }
+
+    fn draw(rain: Self, mut grid: terminal.Grid) {
+        blackout(mut grid)
+        for x in 0..rain.cols {
+            let drop = rain.drops[x]
+            for row in 0..rain.rows {
+                let behind = drop.head - row.to_f32()
+                if behind < 0.0 || behind >= drop.tail { continue }
+                let fg = if behind < 1.0 { HEAD } else { blend(BRIGHT, DIM, behind / drop.tail) }
+                let style = terminal.style_fg_bg(terminal.hex_color(fg), terminal.hex_color(BLACK))
+                terminal.put_char(mut grid, x, row, std.text.Char(rain.glyphs[row * rain.cols + x]), style)
+            }
+        }
+    }
+}
+
+priv fn random_drop(rows: u64, head: f32, mut rng: std.rand.Rng) -> Drop {
+    let height = rows.to_f32()
+    Drop { head, speed: rng.range_f32(0.25, 0.85), tail: 4.0 + height * rng.range_f32(0.2, 0.7) }
+}
+
+priv fn random_glyph(mut rng: std.rand.Rng) -> u32 {
+    let pick = rng.below(KANA + DIGITS)
+    if pick < KANA { FIRST_KANA + pick.to_u32() } else { 48 + (pick - KANA).to_u32() }
+}

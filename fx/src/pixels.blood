@@ -1,0 +1,39 @@
+namespace fx
+
+/// Black, which every effect paints behind itself so it looks the same on any terminal theme.
+pub const BLACK: u32 = 0x000000
+
+/// Two pixels stacked in one cell: the upper half block takes the foreground, the rest the
+/// background. Cells are about twice as tall as they are wide, so the pixels come out square.
+pub fn put_pixels(mut grid: terminal.Grid, col: u64, row: u64, top: u32, bottom: u32) {
+    let style = terminal.style_fg_bg(terminal.hex_color(top), terminal.hex_color(bottom))
+    terminal.put_char(mut grid, col, row, std.text.Char('▀'), style)
+}
+
+/// Fills the whole grid with black.
+pub fn blackout(mut grid: terminal.Grid) {
+    let all = terminal.rect(0, 0, grid.cols, grid.rows)
+    terminal.fill_rect(mut grid, all, std.text.Char(' '), terminal.style_fg_bg(terminal.hex_color(BLACK), terminal.hex_color(BLACK)))
+}
+
+priv fn channel(rgb: u32, shift: u32) -> f32 { ((rgb >> shift) & 0xff).to_f32() }
+
+priv fn to_channel(value: f32) -> u32 { std.f32.clamp(value, 0.0, 255.0).to_u32() }
+
+/// Multiplies `rgb` by `light` and adds `shine` to every channel, both on a 0 to 1 scale.
+pub fn lit(rgb: u32, light: f32, shine: f32) -> u32 {
+    let extra = shine * 255.0
+    let r = to_channel(channel(rgb, 16) * light + extra)
+    let g = to_channel(channel(rgb, 8) * light + extra)
+    let b = to_channel(channel(rgb, 0) * light + extra)
+    (r << 16) | (g << 8) | b
+}
+
+/// The colour `amount` of the way from `from` to `to`, `amount` being 0 to 1.
+pub fn blend(from: u32, to: u32, amount: f32) -> u32 {
+    let keep = 1.0 - amount
+    let r = to_channel(channel(from, 16) * keep + channel(to, 16) * amount)
+    let g = to_channel(channel(from, 8) * keep + channel(to, 8) * amount)
+    let b = to_channel(channel(from, 0) * keep + channel(to, 0) * amount)
+    (r << 16) | (g << 8) | b
+}

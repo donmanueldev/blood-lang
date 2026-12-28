@@ -1,0 +1,23 @@
+namespace fx
+
+/// The effects by name, as typed on the command line.
+@derive(Copy)
+pub enum Kind { Fire, Rain, Donut }
+
+pub fn Kind.named(name: str) -> Option<Kind> {
+    if name == "fire" { .Some(.Fire) }
+    else if name == "rain" { .Some(.Rain) }
+    else if name == "donut" { .Some(.Donut) }
+    else { .None }
+}
+
+/// A running effect. It knows nothing about terminals beyond the grid it draws on, so the same
+/// seed and size always give the same frames.
+pub trait Effect {
+    /// Fits the effect to a new grid size without starting it over.
+    fn resize(mut effect: Self, cols: u64, rows: u64, mut rng: std.rand.Rng)
+    /// Moves the effect on by one frame.
+    fn step(mut effect: Self, mut rng: std.rand.Rng)
+    /// Paints every cell of `grid`, which must be the size the effect was last given.
+    fn draw(effect: Self, mut grid: terminal.Grid)
+}

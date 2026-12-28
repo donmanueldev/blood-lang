@@ -1,0 +1,146 @@
+namespace fx
+
+/// Runs `effect` for `frames` frames on a fresh grid and returns the last one.
+priv fn film<E: Effect>(mut effect: E, cols: u64, rows: u64, frames: u64, mut rng: std.rand.Rng) -> terminal.Grid {
+    let grid = terminal.new_grid(cols, rows)
+    for _ in 0..frames {
+        effect.step(mut rng)
+        effect.draw(mut grid)
+    }
+    grid
+}
+
+priv fn same(a: terminal.Grid, b: terminal.Grid) -> bool {
+    for row in 0..a.rows {
+        for col in 0..a.cols {
+            let left = terminal.cell(a, col, row)
+            let right = terminal.cell(b, col, row)
+            if left.a != right.a || left.b != right.b { return false }
+        }
+    }
+    true
+}
+
+priv fn brightness(color: terminal.Color) -> u64 {
+    if color is .Rgb { r, g, b } { r.to_u64() + g.to_u64() + b.to_u64() } else { 0 }
+}
+
+priv fn row_brightness(grid: terminal.Grid, row: u64) -> u64 {
+    let total = 0u64
+    for col in 0..grid.cols { total = total + brightness(terminal.cell_style(grid, col, row).fg) }
+    total
+}
+
+/// Every size an effect must survive, each reached by resizing from the one before.
+priv fn resizes<E: Effect>(mut effect: E, mut rng: std.rand.Rng) {
+    for (cols, rows) in [(1u64, 1u64), (2u64, 1u64), (1u64, 40u64), (300u64, 2u64), (80u64, 24u64), (7u64, 3u64), (0u64, 0u64), (40u64, 12u64)] {
+        effect.resize(cols, rows, mut rng)
+        let grid = film(mut effect, cols, rows, 5, mut rng)
+        assert grid.cols == cols && grid.rows == rows
+    }
+}
+
+test "the same seed plays the same frames and another seed does not" {
+    let one = std.rand.seeded(1)
+    let two = std.rand.seeded(1)
+    let other = std.rand.seeded(2)
+    let first = film(mut Fire.new(30, 10), 30, 10, 20, mut one)
+    let again = film(mut Fire.new(30, 10), 30, 10, 20, mut two)
+    let different = film(mut Fire.new(30, 10), 30, 10, 20, mut other)
+    assert same(first, again)
+    assert !same(first, different)
+}
+
+test "every effect moves from one frame to the next" {
+    let rng = std.rand.seeded(3)
+    let fire = Fire.new(30, 10)
+    let rain = Rain.new(30, 10, mut rng)
+    let donut = Donut.new(30, 10)
+    assert !same(film(mut fire, 30, 10, 20, mut rng), film(mut fire, 30, 10, 1, mut rng))
+    assert !same(film(mut rain, 30, 10, 20, mut rng), film(mut rain, 30, 10, 2, mut rng))
+    assert !same(film(mut donut, 30, 10, 20, mut rng), film(mut donut, 30, 10, 1, mut rng))
+}
+
+test "every effect survives being resized to any size" {
+    let rng = std.rand.seeded(4)
+    resizes(mut Fire.new(80, 24), mut rng)
+    resizes(mut Rain.new(80, 24, mut rng), mut rng)
+    resizes(mut Donut.new(80, 24), mut rng)
+}
+
+test "fire is hot at the bottom and out before the top" {
+    let rng = std.rand.seeded(5)
+    let grid = film(mut Fire.new(60, 30), 60, 30, 200, mut rng)
+    assert row_brightness(grid, 29) > row_brightness(grid, 15)
+    assert row_brightness(grid, 15) > row_brightness(grid, 0)
+    assert row_brightness(grid, 0) < row_brightness(grid, 29) / 50
+}
+
+test "fire keeps burning at the bottom when the window grows" {
+    let rng = std.rand.seeded(6)
+    let fire = Fire.new(40, 10)
+    let before = film(mut fire, 40, 10, 100, mut rng)
+    fire.resize(40, 20, mut rng)
+    let after = terminal.new_grid(40, 20)
+    fire.draw(mut after)
+    for row in 0..10 {
+        for col in 0..40 { assert terminal.cell(after, col, row + 10).b == terminal.cell(before, col, row).b }
+    }
+}
+
+test "each rain stream is brightest at its head and takes one cell a glyph" {
+    let rng = std.rand.seeded(7)
+    let grid = film(mut Rain.new(40, 20, mut rng), 40, 20, 60, mut rng)
+    let lit = 0u64
+    for col in 0..40 {
+        let above: Option<u64> = .None
+        for row in 0..20 {
+            assert terminal.cell_width(grid, col, row) == 1
+            if terminal.cell_text(grid, col, row) == " " {
+                above = .None
+                continue
+            }
+            let light = brightness(terminal.cell_style(grid, col, row).fg)
+            if above is .Some(dimmer) { assert light >= dimmer }
+            above = .Some(light)
+            lit = lit + 1
+        }
+    }
+    assert lit > 40
+}
+
+test "the donut stays whole and inside the screen for a full turn" {
+    let rng = std.rand.seeded(8)
+    let donut = Donut.new(60, 30)
+    let grid = terminal.new_grid(60, 30)
+    for _ in 0..300 {
+        donut.step(mut rng)
+        donut.draw(mut grid)
+        let shown = 0u64
+        for row in 0..30 {
+            if row_brightness(grid, row) > 0 { shown = shown + 1 }
+            let left = brightness(terminal.cell_style(grid, 0, row).fg)
+            let right = brightness(terminal.cell_style(grid, 59, row).fg)
+            assert left == 0 && right == 0
+        }
+        assert shown >= 8
+    }
+}
+
+test "only a press of q, Esc or Ctrl-C leaves" {
+    let press = 1u8
+    assert is_quit(.Key { code: 'q', mods: 0, kind: press })
+    assert is_quit(.Key { code: terminal.KEY_ESCAPE, mods: 0, kind: press })
+    assert is_quit(.Key { code: 'c', mods: terminal.MOD_CTRL, kind: press })
+    assert !is_quit(.Key { code: 'c', mods: 0, kind: press })
+    assert !is_quit(.Key { code: 'q', mods: 0, kind: terminal.KEY_RELEASE })
+    assert !is_quit(.Focus { gained: false })
+}
+
+test "effects are chosen by name" {
+    assert Kind.named("fire") is .Some(.Fire)
+    assert Kind.named("rain") is .Some(.Rain)
+    assert Kind.named("donut") is .Some(.Donut)
+    assert Kind.named("Fire") is .None
+    assert Kind.named("") is .None
+}

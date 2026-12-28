@@ -1,0 +1,29 @@
+namespace fx
+
+priv const USAGE: str = """
+    usage: fx [fire | rain | donut]
+
+    Plays an animated effect on the whole terminal, fire unless you name another.
+    Press q, Esc or Ctrl-C to leave.
+
+    """
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
+        std.sys.Stdio.write_out(USAGE)?
+        return 0
+    }
+    let chosen: Option<Kind> = if args.len() == 0 { .Some(.Fire) } else if args.len() == 1 { Kind.named(args[0]) } else { .None }
+    if chosen is .Some(kind) {
+        provide { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+            try { play(kind)?; 0 } catch {
+                PlayError.NotATerminal => { std.sys.Stdio.write_err_bytes("fx: run this in a terminal, not through a pipe\n")?; 1 }
+                PlayError.Terminal { code } => { std.sys.Stdio.write_err_bytes("fx: lost the terminal (error ${code})\n")?; 1 }
+            }
+        }
+    } else {
+        std.sys.Stdio.write_err_bytes(USAGE)?
+        2
+    }
+}

@@ -1,0 +1,158 @@
+namespace fx
+
+/// Distance from the donut's centre to the middle of its tube. The tube's own radius is 1.
+priv const RING: f32 = 2.0
+/// Distance from the eye to the donut's centre.
+priv const EYE: f32 = 8.0
+/// Widest the donut can look from the eye, as a slope: a ball of radius `RING + 1` at `EYE`.
+priv const SPREAD: f32 = 0.4045
+priv const MARGIN: f32 = 0.94
+/// Surface samples to a pixel along each direction, above 1 so no pixel is skipped.
+priv const DENSITY: f32 = 1.3
+
+/// Shows the iced side first.
+priv const FIRST_TILT: f32 = 2.3
+
+priv const DOUGH: u32 = 0xd6924a
+priv const ICING: u32 = 0xff74b8
+priv const SPRINKLES: [u32; 4] = [0xfff7e8, 0xffd83d, 0x4fd2e6, 0x8be36b]
+
+/// Unit vector from the donut to the light: up, left and towards the eye.
+priv const LIGHT: [f32; 3] = [-0.45, 0.62, -0.643]
+/// Halfway between the light and the eye, for the shine on the icing.
+priv const HALFWAY: [f32; 3] = [-0.248, 0.342, -0.906]
+
+/// A point on a unit circle.
+@derive(Copy)
+priv struct Turn { cos: f32, sin: f32 }
+
+/// An iced donut tumbling in space.
+pub struct Donut {
+    priv width: u64
+    priv height: u64
+    priv tilt: f32
+    priv roll: f32
+    /// Row by row from the top.
+    priv pixels: Vec<u32>
+    /// One over the distance of what each pixel shows, 0 where there is nothing.
+    priv nearness: Vec<f32>
+    /// The angles sampled around the tube and around the ring.
+    priv tube: Vec<Turn>
+    priv ring: Vec<Turn>
+    /// Pixels to a slope of 1.
+    priv zoom: f32
+}
+
+pub fn Donut.new(cols: u64, rows: u64) -> Donut {
+    let height = rows * 2
+    let zoom = std.num.min(cols, height).to_f32() * 0.5 * MARGIN / SPREAD
+    let closest = zoom / (EYE - RING - 1.0)
+    Donut {
+        width: cols, height, tilt: FIRST_TILT, roll: 0.3,
+        pixels: Vec.filled<u32>(cols * height, BLACK),
+        nearness: Vec.filled<f32>(cols * height, 0.0),
+        tube: turns(closest),
+        ring: turns(closest * (RING + 1.0)),
+        zoom,
+    }
+}
+
+impl Effect for Donut {
+    /// Keeps the donut turned the way it was.
+    fn resize(mut donut: Self, cols: u64, rows: u64, mut _rng: std.rand.Rng) {
+        let next = Donut.new(cols, rows)
+        next.tilt = donut.tilt
+        next.roll = donut.roll
+        donut = next
+    }
+
+    fn step(mut donut: Self, mut _rng: std.rand.Rng) {
+        donut.tilt = wrap(donut.tilt + 0.045)
+        donut.roll = wrap(donut.roll + 0.022)
+        donut.render()
+    }
+
+    fn draw(donut: Self, mut grid: terminal.Grid) {
+        for row in 0..donut.height / 2 {
+            let top = row * 2 * donut.width
+            for x in 0..donut.width {
+                put_pixels(mut grid, x, row, donut.pixels[top + x], donut.pixels[top + donut.width + x])
+            }
+        }
+    }
+}
+
+priv fn Donut.render(mut donut: Donut) {
+    for i in 0..donut.pixels.len() {
+        donut.pixels[i] = BLACK
+        donut.nearness[i] = 0.0
+    }
+    let tilt = turn(donut.tilt)
+    let roll = turn(donut.roll)
+    let center_x = donut.width.to_f32() * 0.5
+    let center_y = donut.height.to_f32() * 0.5
+    for i in 0..donut.ring.len() {
+        let around = donut.ring[i]
+        for j in 0..donut.tube.len() {
+            let across = donut.tube[j]
+            let out = RING + across.cos
+            let p = rotate([out * around.cos, out * around.sin, across.sin], tilt, roll)
+            let near = 1.0 / (EYE + p[2])
+            let sx = std.f32.floor(center_x + donut.zoom * p[0] * near)
+            let sy = std.f32.floor(center_y - donut.zoom * p[1] * near)
+            if sx < 0.0 || sy < 0.0 || sx >= donut.width.to_f32() || sy >= donut.height.to_f32() { continue }
+            let at = sy.to_u64() * donut.width + sx.to_u64()
+            if near <= donut.nearness[at] { continue }
+            donut.nearness[at] = near
+            let normal = rotate([across.cos * around.cos, across.cos * around.sin, across.sin], tilt, roll)
+            let ring_part = i.to_f32() / donut.ring.len().to_f32()
+            let tube_part = j.to_f32() / donut.tube.len().to_f32()
+            donut.pixels[at] = shade(normal, ring_part, tube_part, across.sin)
+        }
+    }
+}
+
+/// Turns `p` about the x axis by `tilt`, then about the z axis by `roll`.
+priv fn rotate(p: [f32; 3], tilt: Turn, roll: Turn) -> [f32; 3] {
+    let y = p[1] * tilt.cos - p[2] * tilt.sin
+    let z = p[1] * tilt.sin + p[2] * tilt.cos
+    [p[0] * roll.cos - y * roll.sin, p[0] * roll.sin + y * roll.cos, z]
+}
+
+/// The colour of a spot whose surface faces `normal`. `ring_part` and `tube_part` say where it
+/// is, from 0 to 1 around each circle, and `lift` how far up the iced side, from -1 to 1.
+priv fn shade(normal: [f32; 3], ring_part: f32, tube_part: f32, lift: f32) -> u32 {
+    let light = 0.2 + 0.9 * std.f32.max(0.0, dot(normal, LIGHT))
+    let drip = 0.12 + 0.13 * std.f32.sin(ring_part * std.f32.TAU * 7.0) + 0.07 * std.f32.sin(ring_part * std.f32.TAU * 11.0 + 1.0)
+    if lift < drip { return lit(DOUGH, light, 0.0) }
+    let glint = std.f32.max(0.0, dot(normal, HALFWAY))
+    let g4 = glint * glint * glint * glint
+    let g16 = g4 * g4 * g4 * g4
+    if lift > drip + 0.15 && sprinkle_at(ring_part, tube_part) is .Some(color) { return lit(color, light, 0.0) }
+    lit(ICING, light, g16 * g16 * 0.6)
+}
+
+/// The sprinkle covering this spot, if there is one. The surface is split into patches; about
+/// half of them hold one sprinkle, lying along the ring or across it.
+priv fn sprinkle_at(ring_part: f32, tube_part: f32) -> Option<u32> {
+    let u = ring_part * 40.0
+    let v = tube_part * 18.0
+    let patch = std.rand.splitmix_mix(u.to_u64() * 64 + v.to_u64() + 1)
+    if patch % 2 == 0 { return .None }
+    let du = std.f32.abs(u - std.f32.floor(u) - 0.5)
+    let dv = std.f32.abs(v - std.f32.floor(v) - 0.5)
+    let inside = if (patch >> 1) % 2 == 0 { du < 0.42 && dv < 0.2 } else { du < 0.18 && dv < 0.45 }
+    if inside { .Some(SPRINKLES[(patch >> 2) % 4]) } else { .None }
+}
+
+priv fn dot(a: [f32; 3], b: [f32; 3]) -> f32 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
+
+priv fn turn(angle: f32) -> Turn { Turn { cos: std.f32.cos(angle), sin: std.f32.sin(angle) } }
+
+/// Angles around a circle whose radius is `pixels`, close enough together to leave no gaps.
+priv fn turns(pixels: f32) -> Vec<Turn> {
+    let count = (std.f32.TAU * pixels * DENSITY).to_u64() + 8
+    [turn(std.f32.TAU * i.to_f32() / count.to_f32()) for i in 0..count]
+}
+
+priv fn wrap(angle: f32) -> f32 { if angle >= std.f32.TAU { angle - std.f32.TAU } else { angle } }
