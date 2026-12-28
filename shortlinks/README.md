@@ -28,7 +28,7 @@ curl -i localhost:8080/blood
 
 | Request | Answer |
 |---|---|
-| `POST /api/links` with `{"url", "code"?}` | `201` and the link. Without `code`, it gets a random one. `409` if the code is taken, `422` if the input is invalid |
+| `POST /api/links` with `{"url", "code"?}` | `201` and the link. Without `code`, it gets a random one. `409` if the code is taken, `422` if the input is invalid, `415` if it isn't sent as `application/json` |
 | `GET /api/links` | `200` and the newest 100 links |
 | `GET /api/links/{code}` | `200` and the link with its visit count |
 | `DELETE /api/links/{code}` | `204` |

@@ -23,7 +23,8 @@ pub struct Link.Draft {
 pub service Links {
     @http.post(path: "/", status: 201)
     @http.body(draft)
-    fn add(draft: Link.Draft) -> Link fails { http.Answered }
+    @http.request(req)
+    fn add(draft: Link.Draft, req: http.Request) -> Link fails { http.Answered }
 
     @http.get(path: "/")
     fn list() -> Vec<Link> fails { http.Answered }
@@ -37,7 +38,10 @@ pub service Links {
 
 /// `base_url` goes in front of each code to form `short_url`.
 pub layer Links.Live(base_url: str): Links needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
-    fn add(draft: Link.Draft) -> Link fails { http.Answered } {
+    fn add(draft: Link.Draft, req: http.Request) -> Link fails { http.Answered } {
+        if !is_json(req.header("Content-Type") ?? "") {
+            fail http.Answered { answer: http.problem(415, "send the link as application/json") }
+        }
         try { to_json(shortlinks.links.create(draft.url, draft.code)?, base_url) } catch { e => fail shortlinks.problem(e) }
     }
 
@@ -52,6 +56,13 @@ pub layer Links.Live(base_url: str): Links needs { sql.Db, std.sys.Clock, std.sy
     fn remove(code: str) -> () fails { http.Answered } {
         try { shortlinks.links.remove(code)? } catch { e => fail shortlinks.problem(e) }
     }
+}
+
+/// Browsers let any website post plain text here, but ask us first before it can post JSON.
+/// Refusing the rest keeps other sites from creating links on this server.
+priv fn is_json(content_type: str) -> bool {
+    let end = content_type.find(";") ?? content_type.len()
+    content_type[0..end].trim().eq_ignore_ascii_case("application/json")
 }
 
 priv fn to_json(link: shortlinks.links.Link, base_url: str) -> Link {

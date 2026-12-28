@@ -82,6 +82,16 @@ test "bad input answers 422 with the reason and saves nothing" {
     }
 }
 
+test "only a JSON content type can create a link, so other websites can't" {
+    provide { Bench, sql.sqlite.MemoryWith(migrations: shortlinks.links.migrations()), shortlinks.api.Links.Live(BASE) } {
+        let post = http.ClientRequest.post("http://local/api/links").with_text_body(r#"{"url":"https://example.com"}"#)
+        assert http.Call.execute(post)?.status == 415
+        assert api().list()?.is_empty()
+        let charset = post.with_header("Content-Type", "Application/JSON; charset=utf-8")?
+        assert http.Call.execute(charset)?.status == 201
+    }
+}
+
 test "unknown codes answer 404" {
     provide { Bench, sql.sqlite.MemoryWith(migrations: shortlinks.links.migrations()), shortlinks.api.Links.Live(BASE) } {
         assert send(.Get, "/nope", "")?.status == 404
