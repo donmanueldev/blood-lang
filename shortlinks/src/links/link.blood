@@ -9,13 +9,21 @@ pub struct Link {
     pub created_at: str,
 }
 
-@derive(Eq, Show)
+@derive(Copy, Eq, Show)
 pub enum Error {
-    /// Input we refuse, with a message meant for the person who sent it.
-    Invalid { detail: str },
+    BadUrl(UrlProblem),
+    BadCode(CodeProblem),
     CodeTaken,
     NotFound,
     /// Every random code we tried was taken, or the system gave us no randomness.
     NoFreeCode,
     Storage { cause: sql.Error },
 }
+
+/// Why a URL can't be shortened.
+@derive(Copy, Eq, Show)
+pub enum UrlProblem { TooLong, NotAbsolute, NotHttp, NoHost, HasCredentials }
+
+/// Why a chosen code can't be used.
+@derive(Copy, Eq, Show)
+pub enum CodeProblem { WrongLength, WrongCharacter, Reserved }

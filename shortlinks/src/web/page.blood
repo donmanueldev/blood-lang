@@ -1,0 +1,44 @@
+/// The whole page, as it is first loaded.
+namespace shortlinks.web
+
+/// Only htmx, at this exact version, and our own script can run. No other site can put the page
+/// in a frame to steal clicks.
+priv const POLICY: str = "default-src 'none'; script-src 'self' https://cdn.jsdelivr.net/npm/htmx.org@2.0.11/; connect-src 'self'; img-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+
+priv const ICON: str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="6" fill="#1414D2"/><path d="M19.5 6 12.5 26" stroke="#fff" stroke-width="4" stroke-linecap="round"/></svg>"##
+
+// htmx-config: swap the form back in when it is refused (409, 422), and switch off what the policy
+// would block anyway (inline styles and eval).
+priv fn page(base_url: str, links: [shortlinks.links.Link]) -> html.Html {
+    html"""
+    <!DOCTYPE html>
+    <html lang="es">
+    <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Enlaces cortos</title>
+    <meta name="htmx-config" content='{"includeIndicatorStyles":false,"allowEval":false,"historyCacheSize":0,"responseHandling":[{"code":"204","swap":false},{"code":"[23]..|409|422","swap":true},{"code":"...","swap":false,"error":true}]}'>
+    <link rel="icon" href="/web/icon.svg" type="image/svg+xml">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;700&amp;display=swap">
+    <link rel="stylesheet" href="/web/style.css">
+    <script src="https://cdn.jsdelivr.net/npm/htmx.org@2.0.11/dist/htmx.min.js" integrity="sha384-2OatzQy1H+Zd/IIrjr1TcuDGqLXeHhbooAyJY1KdQMKnr4LZ22k31GBLdYKHmVjg" crossorigin="anonymous" defer></script>
+    <script src="/web/script.js" defer></script>
+    </head>
+    <body>
+    <header>
+    <div class="column">
+    <h1>Acortar un enlace</h1>
+    <noscript class="error">Esta página necesita JavaScript para funcionar.</noscript>
+    ${editor(base_url, Editor {})}
+    </div>
+    </header>
+    <main class="column">
+    <p id="trouble" role="alert" hidden></p>
+    ${link_list(base_url, links, false)}
+    <p id="announcement" class="visually-hidden" role="status"></p>
+    </main>
+    </body>
+    </html>
+    """
+}

@@ -1,0 +1,18 @@
+/// What the page says when it can't accept an address or an ending.
+namespace shortlinks.web
+
+priv fn url_message(why: shortlinks.links.UrlProblem) -> str {
+    match why {
+        .TooLong => "La dirección es demasiado larga: caben hasta ${shortlinks.links.MAX_URL_LEN} caracteres."
+        .HasCredentials => "La dirección no puede llevar usuario ni contraseña."
+        .NotAbsolute | .NotHttp | .NoHost => "Pega una dirección completa, que empiece con http:// o https://."
+    }
+}
+
+priv fn code_message(why: shortlinks.links.CodeProblem) -> str {
+    match why {
+        .WrongLength => "Usa de ${shortlinks.links.MIN_CODE_LEN} a ${shortlinks.links.MAX_CODE_LEN} caracteres."
+        .WrongCharacter => "Usa solo letras sin acento, números, guiones o guiones bajos."
+        .Reserved => "Ese final está reservado. Prueba con otro."
+    }
+}

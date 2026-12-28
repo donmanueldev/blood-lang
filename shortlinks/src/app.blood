@@ -5,13 +5,20 @@ namespace shortlinks
 @http.Api(description: "shortlinks")
 pub service App {
     @http.mount(path: "/")
+    fn web(mut r: http.At<shortlinks.web.Web.Http.Routes>) -> http.Response
+
+    @http.mount(path: "/")
     fn api(mut r: http.At<shortlinks.api.Links.Http.Routes>) -> http.Response
 
     @http.mount(path: "/")
     fn redirects(mut r: http.At<shortlinks.redirects.Redirects.Http.Routes>) -> http.Response
 }
 
-pub layer App.Live: App needs { shortlinks.api.Links, shortlinks.redirects.Redirects } {
+pub layer App.Live: App needs { shortlinks.api.Links, shortlinks.redirects.Redirects, shortlinks.web.Web } {
+    fn web(mut r: http.At<shortlinks.web.Web.Http.Routes>) -> http.Response {
+        shortlinks.web.Web.Http.handle(mut r)
+    }
+
     fn api(mut r: http.At<shortlinks.api.Links.Http.Routes>) -> http.Response {
         shortlinks.api.Links.Http.handle(mut r)
     }

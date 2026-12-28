@@ -9,6 +9,7 @@ pub fn main() -> u8 {
                 sql.sqlite.Open(config.db, .{}),
                 shortlinks.api.Links.Live(config.base_url),
                 shortlinks.redirects.Redirects.Live,
+                shortlinks.web.Web.Live(config.base_url),
                 App.Live,
                 App.Http.App,
             } {

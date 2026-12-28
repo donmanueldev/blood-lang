@@ -1,0 +1,128 @@
+/// The parts of the page that htmx replaces.
+namespace shortlinks.web
+
+/// What the form shows: what the person typed and what was wrong with it.
+priv struct Editor {
+    url: str = "",
+    code: str = "",
+    url_error: Option<str> = .None,
+    code_error: Option<str> = .None,
+}
+
+/// `Kept` is `Idle` right after "Cancelar": the keyboard goes back to the button it came from.
+@derive(Copy)
+priv enum RowState { Idle, Asking, Kept }
+
+priv fn editor(base_url: str, state: Editor) -> html.Html {
+    let base = "${without_scheme(base_url)}/"
+    let max_len = shortlinks.links.MAX_CODE_LEN
+    let bad_url = state.url_error.is_some()
+    let bad_code = state.code_error.is_some()
+    html"""
+    <form id="editor" hx-post="/web/links" hx-swap="outerHTML" hx-disabled-elt="find button" novalidate>
+    <div class="field">
+    <label for="url">Dirección larga</label>
+    <input id="url" name="url" value="${state.url}" type="text" inputmode="url" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="https://" aria-describedby="url-error" aria-invalid="$bad_url" ${html.flag("autofocus", !bad_code)}>
+    <p id="url-error" class="error" ${html.flag("hidden", !bad_url)}>${state.url_error}</p>
+    </div>
+    <div class="field">
+    <label for="code">Enlace corto</label>
+    <div class="address">
+    <span>$base</span>
+    <input id="code" name="code" value="${state.code}" type="text" maxlength="$max_len" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="al-azar" aria-describedby="code-error code-help" aria-invalid="$bad_code" ${html.flag("autofocus", bad_code)}>
+    </div>
+    <p id="code-error" class="error" ${html.flag("hidden", !bad_code)}>${state.code_error}</p>
+    <p id="code-help" class="note">Escribe el final que quieras, o déjalo vacío y se elige uno al azar.</p>
+    </div>
+    <div><button class="primary" type="submit">Acortar</button></div>
+    </form>
+    """
+}
+
+/// Takes the form's place once a link is made. Goes back to the form if a link is deleted, since
+/// it could be this one.
+priv fn result(base_url: str, link: shortlinks.links.Link) -> html.Html {
+    let short_url = "$base_url/${link.code}"
+    html"""
+    <section id="result" hx-get="/web/form" hx-trigger="link-deleted from:body" hx-swap="outerHTML">
+    <p id="result-title">Tu enlace está listo</p>
+    <p id="result-address" class="address">${without_scheme(base_url)}/<span>${link.code}</span></p>
+    <p class="note">Lleva a ${link.url}</p>
+    <div class="buttons">
+    <button class="primary" type="button" data-copy="$short_url" aria-describedby="result-title result-address" autofocus>Copiar enlace</button>
+    <button class="secondary" type="button" hx-get="/web/form" hx-trigger="click" hx-target="#result">Acortar otro</button>
+    </div>
+    </section>
+    """
+}
+
+/// `focus` moves the keyboard to the title, for when the button that had it is gone.
+priv fn link_list(base_url: str, links: [shortlinks.links.Link], focus: bool) -> html.Html {
+    let limit = shortlinks.links.LIST_LIMIT
+    let content = if links.is_empty() {
+        html"<p>Todavía no hay ninguno. Pega una dirección larga arriba y aparecerá aquí, con las veces que se ha abierto.</p>"
+    } else {
+        let rows = [link_row(base_url, link, .Idle) for link in links]
+        html"""
+        <table class="links" role="table" aria-labelledby="links-title">
+        <thead role="rowgroup">
+        <tr role="row">
+        <th scope="col" role="columnheader" class="link">Enlace</th>
+        <th scope="col" role="columnheader" class="hits">Visitas</th>
+        <th scope="col" role="columnheader" class="created">Creado</th>
+        <th scope="col" role="columnheader" class="actions">Acciones</th>
+        </tr>
+        </thead>
+        <tbody role="rowgroup">$rows</tbody>
+        </table>
+        """
+    }
+    html"""
+    <section id="links" hx-get="/web/links" hx-trigger="links-changed from:body" hx-swap="outerHTML">
+    <h2 id="links-title" tabindex="-1" ${html.flag("autofocus", focus)}>Tus enlaces</h2>
+    $content
+    <p class="limit" ${html.flag("hidden", links.len() < limit)}>Se muestran los $limit enlaces más recientes.</p>
+    </section>
+    """
+}
+
+priv fn link_row(base_url: str, link: shortlinks.links.Link, state: RowState) -> html.Html {
+    let code = link.code.clone()
+    let short_url = "$base_url/$code"
+    let link_class = if link.hits > 0 { "code has-visits" } else { "code" }
+    let unit = if link.hits == 1 { "visita" } else { "visitas" }
+    let (note, buttons) = match state {
+        .Idle | .Kept => (
+            html"""
+            <span class="target" title="${link.url}">${link.url}</span>
+            """,
+            html"""
+            <button id="copy-$code" class="quiet strong" type="button" data-copy="$short_url" aria-label="Copiar el enlace $code">Copiar</button>
+            <button id="ask-$code" class="quiet" type="button" hx-get="/web/links/$code/ask" aria-label="Borrar el enlace $code" ${html.flag("autofocus", state is .Kept)}>Borrar</button>
+            """,
+        )
+        .Asking => (
+            html"""
+            <span id="warning-$code" class="warning">Dejará de funcionar para todos.</span>
+            """,
+            html"""
+            <button class="danger" type="button" hx-delete="/web/links/$code" hx-target="#links" hx-disabled-elt="this" aria-label="Borrar para siempre el enlace $code">Borrar</button>
+            <button class="quiet keep" type="button" hx-get="/web/links/$code" aria-describedby="warning-$code" autofocus>Cancelar</button>
+            """,
+        )
+    }
+    html"""
+    <tr role="row" hx-target="this" hx-swap="outerHTML">
+    <th scope="row" role="rowheader"><a class="$link_class" href="$short_url">/$code</a>$note</th>
+    <td role="cell" class="hits"><span class="count">${link.hits}</span> <span class="unit">$unit</span></td>
+    <td role="cell" class="created"><time datetime="${link.created_at}">${link.created_at[0..10]}</time></td>
+    <td role="cell" class="actions"><div>$buttons</div></td>
+    </tr>
+    """
+}
+
+/// `BASE_URL` is always `http` or `https`, which people don't need to read.
+priv fn without_scheme(url: str) -> str {
+    let start = url.find("://") ?? return url.clone()
+    url[start + 3..url.len()].clone()
+}

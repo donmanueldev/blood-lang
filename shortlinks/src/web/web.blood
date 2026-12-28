@@ -1,0 +1,146 @@
+/// The web page at `/`, for creating links and seeing their visits. htmx asks for the parts that
+/// change and puts them in place, so nearly everything is rendered here.
+namespace shortlinks.web
+
+/// What the form sends. An empty `code` means "pick one for me".
+@derive(http.Query)
+pub struct Entry {
+    pub url: str,
+    pub code: str,
+}
+
+// Every path except `/` has two segments or more, so no short code can collide with one.
+@derive(http.Api)
+@http.Api(description: "Web page")
+pub service Web {
+    @http.get(path: "/")
+    fn index() -> http.Response fails { http.Answered }
+
+    @http.get(path: "/web/form")
+    fn form() -> http.Response
+
+    @http.get(path: "/web/links")
+    fn list() -> http.Response fails { http.Answered }
+
+    @http.post(path: "/web/links")
+    @http.form(entry)
+    @http.request(req)
+    fn shorten(entry: Entry, req: http.Request) -> http.Response fails { http.Answered }
+
+    /// One row of the list, for when the person decides to keep the link.
+    @http.get(path: "/web/links/{code}")
+    fn row(code: str) -> http.Response fails { http.Answered }
+
+    /// The same row, asking whether to delete the link.
+    @http.get(path: "/web/links/{code}/ask")
+    fn ask(code: str) -> http.Response fails { http.Answered }
+
+    @http.delete(path: "/web/links/{code}")
+    @http.request(req)
+    fn remove(code: str, req: http.Request) -> http.Response fails { http.Answered }
+
+    @http.get(path: "/web/style.css")
+    fn style() -> http.Response
+
+    @http.get(path: "/web/script.js")
+    fn script() -> http.Response
+
+    @http.get(path: "/web/icon.svg")
+    fn icon() -> http.Response
+}
+
+/// `base_url` goes in front of each code.
+pub layer Web.Live(base_url: str): Web needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    fn index() -> http.Response fails { http.Answered } {
+        let links = try { shortlinks.links.list()? } catch { e => fail shortlinks.problem(e) }
+        part(200, page(base_url, links))
+            .with_header("Content-Security-Policy", POLICY)
+            .with_header("Referrer-Policy", "no-referrer")
+    }
+
+    fn form() -> http.Response { part(200, editor(base_url, Editor {})) }
+
+    fn list() -> http.Response fails { http.Answered } {
+        try { part(200, link_list(base_url, shortlinks.links.list()?, false)) } catch { e => fail shortlinks.problem(e) }
+    }
+
+    fn shorten(entry: Entry, req: http.Request) -> http.Response fails { http.Answered } {
+        check_from_page(req)?
+        let url = entry.url.trim()
+        let code = entry.code.trim()
+        try {
+            let link = shortlinks.links.create(url, if code.is_empty() { .None } else { .Some(code.clone()) })?
+            part(201, result(base_url, link)).with_header("HX-Trigger", "links-changed")
+        } catch {
+            e => {
+                let (status, state) = refusal(e, url, code) ?? fail shortlinks.problem(e)
+                part(status, editor(base_url, state))
+            }
+        }
+    }
+
+    fn row(code: str) -> http.Response fails { http.Answered } {
+        try { part(200, link_row(base_url, shortlinks.links.get(code)?, .Kept)) } catch { e => fail shortlinks.problem(e) }
+    }
+
+    fn ask(code: str) -> http.Response fails { http.Answered } {
+        try { part(200, link_row(base_url, shortlinks.links.get(code)?, .Asking)) } catch { e => fail shortlinks.problem(e) }
+    }
+
+    fn remove(code: str, req: http.Request) -> http.Response fails { http.Answered } {
+        check_from_page(req)?
+        try {
+            // A link that is already gone is what this person wanted, so it isn't a failure.
+            let gone = try shortlinks.links.remove(code)
+            if gone is .Err(e) && e != shortlinks.links.Error.NotFound { fail e }
+            part(200, link_list(base_url, shortlinks.links.list()?, true)).with_header("HX-Trigger", "link-deleted")
+        } catch { e => fail shortlinks.problem(e) }
+    }
+
+    fn style() -> http.Response { asset("text/css; charset=utf-8", STYLE) }
+
+    fn script() -> http.Response { asset("text/javascript; charset=utf-8", SCRIPT) }
+
+    fn icon() -> http.Response { asset("image/svg+xml", ICON) }
+}
+
+/// Browsers let any website submit a form here, but not add this header, which htmx always sends.
+/// Requiring it keeps other sites from creating or deleting links.
+priv fn check_from_page(req: http.Request) fails { http.Answered } {
+    if req.header("HX-Request") != .Some("true") {
+        fail http.Answered { answer: http.problem(403, "this address is only for the web page, use /api/links") }
+    }
+}
+
+/// The form again with what went wrong, or `None` when it isn't something the person can fix.
+priv fn refusal(e: shortlinks.links.Error, url: str, code: str) -> Option<(u16, Editor)> {
+    let state = Editor { url: url.clone(), code: code.clone() }
+    match e {
+        .BadUrl(why) => {
+            state.url_error = .Some(url_message(why))
+            .Some((422, state))
+        }
+        .BadCode(why) => {
+            state.code_error = .Some(code_message(why))
+            .Some((422, state))
+        }
+        .CodeTaken => {
+            state.code_error = .Some("Ya hay un enlace que termina en $code. Prueba con otro.")
+            .Some((409, state))
+        }
+        _ => .None
+    }
+}
+
+priv fn part(status: u16, move body: html.Html) -> http.Response {
+    http.Response.html(status, body)
+        .with_header("X-Content-Type-Options", "nosniff")
+        .with_header("Cache-Control", "no-cache")
+}
+
+priv fn asset(content_type: str, body: str) -> http.Response {
+    http.Response.text(200, body.clone())
+        .with_content_type(content_type)
+        .with_header("X-Content-Type-Options", "nosniff")
+        .with_header("Cache-Control", "no-cache")
+}

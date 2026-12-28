@@ -1,0 +1,111 @@
+/// The page and its parts over in-memory SQLite, the way htmx asks for them.
+namespace shortlinks.web
+
+priv const BASE: str = "http://sho.rt"
+
+priv bundle Bench = {
+    std.sys.Clock.Fixed, std.sys.Random.Live, std.sys.Stdio.Null, Web.Http.App, http.Call.Loopback,
+}
+
+priv fn get(path: str) -> http.ClientResponse needs { http.Call } fails { http.ClientError } {
+    http.Call.execute(http.ClientRequest.new(.Get, "http://local$path"))?
+}
+
+/// Submits the form as any website could, without the header that htmx adds.
+priv fn submission(form: str) -> http.ClientRequest fails { http.InvalidHeader } {
+    http.ClientRequest.post("http://local/web/links")
+        .with_text_body(form)
+        .with_header("Content-Type", "application/x-www-form-urlencoded")?
+}
+
+priv fn submit(form: str) -> http.ClientResponse needs { http.Call } fails { http.ClientError, http.InvalidHeader } {
+    http.Call.execute(submission(form)?.with_header("HX-Request", "true")?)?
+}
+
+test "the form makes a link and tells the list to look again" {
+    provide { Bench, sql.sqlite.MemoryWith(migrations: shortlinks.links.migrations()), Web.Live(BASE) } {
+        let made = submit("url=https%3A%2F%2Fexample.com%2Fa&code=+abc+")?
+        assert made.status == 201
+        assert made.headers.get("HX-Trigger") == .Some("links-changed")
+        assert made.text()?.contains("sho.rt/<span>abc</span>")
+        assert get("/web/links")?.text()?.contains("https://example.com/a")
+    }
+}
+
+test "an empty ending gets a random one" {
+    provide { Bench, sql.sqlite.MemoryWith(migrations: shortlinks.links.migrations()), Web.Live(BASE) } {
+        assert submit("url=https%3A%2F%2Fexample.com&code=")?.status == 201
+        assert shortlinks.links.list()?[0].code.len() == shortlinks.links.RANDOM_CODE_LEN
+    }
+}
+
+test "other websites can't create or delete links" {
+    provide { Bench, sql.sqlite.MemoryWith(migrations: shortlinks.links.migrations()), Web.Live(BASE) } {
+        let _ = shortlinks.links.create("https://example.com", .Some("mine"))?
+        assert http.Call.execute(submission("url=https%3A%2F%2Fevil.example&code=evil")?)?.status == 403
+        assert http.Call.execute(http.ClientRequest.new(.Delete, "http://local/web/links/mine"))?.status == 403
+        assert shortlinks.links.list()?.len() == 1
+    }
+}
+
+test "a refused form keeps what was typed and says why" {
+    provide { Bench, sql.sqlite.MemoryWith(migrations: shortlinks.links.migrations()), Web.Live(BASE) } {
+        let _ = shortlinks.links.create("https://example.com", .Some("same"))?
+        let taken = submit("url=https%3A%2F%2Ftwo.example&code=same")?
+        assert taken.status == 409
+        let text = taken.text()?
+        assert text.contains("Ya hay un enlace que termina en same.")
+        assert text.contains(r#"value="https://two.example""#)
+        let bad_url = submit("url=example.com&code=")?
+        assert bad_url.status == 422
+        assert bad_url.text()?.contains("Pega una dirección completa")
+        assert submit("url=https%3A%2F%2Fexample.com&code=a+b")?.status == 422
+        assert shortlinks.links.list()?.len() == 1
+    }
+}
+
+test "what people type can't become HTML" {
+    provide { Bench, sql.sqlite.MemoryWith(migrations: shortlinks.links.migrations()), Web.Live(BASE) } {
+        let refused = submit("url=%22%3E%3Cscript%3Ealert(1)%3C%2Fscript%3E&code=%3Cb%3E")?.text()?
+        assert !refused.contains("<script>") && !refused.contains("<b>")
+        let made = submit("url=https%3A%2F%2Fexample.com%2F%3Fq%3D%22%3E%3Cscript%3E&code=safe")?
+        assert made.status == 201
+        assert !made.text()?.contains("<script>")
+        assert !get("/web/links")?.text()?.contains("<script>")
+    }
+}
+
+test "deleting asks first, then removes the link" {
+    provide { Bench, sql.sqlite.MemoryWith(migrations: shortlinks.links.migrations()), Web.Live(BASE) } {
+        let _ = shortlinks.links.create("https://example.com", .Some("gone"))?
+        assert !get("/web/links/gone")?.text()?.contains("Dejará de funcionar")
+        assert get("/web/links/gone/ask")?.text()?.contains("Dejará de funcionar")
+        assert shortlinks.links.list()?.len() == 1
+        let delete = http.ClientRequest.new(.Delete, "http://local/web/links/gone").with_header("HX-Request", "true")?
+        let left = http.Call.execute(delete)?
+        assert left.status == 200
+        assert left.text()?.contains("Todavía no hay ninguno")
+        // Someone else got there first: the person still sees the list without it.
+        assert http.Call.execute(delete)?.status == 200
+    }
+}
+
+test "visited links look visited, and one visit is singular" {
+    provide { Bench, sql.sqlite.MemoryWith(migrations: shortlinks.links.migrations()), Web.Live(BASE) } {
+        let _ = shortlinks.links.create("https://example.com", .Some("abc"))?
+        let fresh = get("/web/links")?.text()?
+        assert fresh.contains(">visitas<") && !fresh.contains("has-visits")
+        let _ = shortlinks.links.visit("abc")?
+        let visited = get("/web/links")?.text()?
+        assert visited.contains(">visita<") && visited.contains("has-visits")
+    }
+}
+
+test "the page can't be framed and only runs known scripts" {
+    provide { Bench, sql.sqlite.MemoryWith(migrations: shortlinks.links.migrations()), Web.Live(BASE) } {
+        let page = get("/")?
+        let policy = page.headers.get("Content-Security-Policy") ?? ""
+        assert policy.contains("frame-ancestors 'none'") && !policy.contains("unsafe")
+        assert page.text()?.contains("<span>sho.rt/</span>")
+    }
+}

@@ -1,8 +1,8 @@
 # shortlinks
 
-A URL shortener API written in [Blood](https://blood-lang.org), with links and visit counts kept in SQLite.
+A URL shortener written in [Blood](https://blood-lang.org): a web page, a JSON API, and links and visit counts kept in SQLite.
 
-> Blood is pre-alpha. This is an experiment, not a production service. The API has no login: it listens on `127.0.0.1` only, and anyone who can reach it can create and delete links.
+> Blood is pre-alpha. This is an experiment, not a production service. It has no login: it listens on `127.0.0.1` only, and anyone who can reach it can create and delete links.
 
 ## Run it
 
@@ -10,13 +10,15 @@ A URL shortener API written in [Blood](https://blood-lang.org), with links and v
 blood run
 ```
 
+Then open http://localhost:8080. The page loads [htmx](https://htmx.org) and its font from the internet, so it needs a connection.
+
 | Variable | Default | |
 |---|---|---|
 | `PORT` | `8080` | Port to listen on |
 | `LINKS_DB` | `shortlinks.db` | SQLite file, created if missing |
 | `BASE_URL` | `http://localhost:$PORT` | Start of every `short_url` |
 
-## Use it
+## Use the API
 
 ```sh
 curl -X POST localhost:8080/api/links \
@@ -52,9 +54,16 @@ src/
     store.blood       Schema and queries, private to this folder
   api/              The JSON API under /api/links
   redirects/        /{code}, the short links themselves
+  web/              The page at / and the parts htmx asks for, under /web/
+    web.blood         Its routes and what each one does
+    page.blood        The whole page
+    parts.blood       The form, the list and its rows
+    messages.blood    What the page says when it refuses something
+    style.blood       CSS
+    script.blood      The JavaScript htmx doesn't cover
 ```
 
-`api/` and `redirects/` call `links/`, never the other way around, and only `links/` runs SQL.
+`api/`, `redirects/` and `web/` call `links/`, never the other way around, and only `links/` runs SQL.
 
 ```sh
 blood test

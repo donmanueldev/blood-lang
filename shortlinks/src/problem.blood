@@ -1,10 +1,11 @@
-/// How each failure is answered over HTTP, for the API and the redirects alike.
+/// How each failure is answered over HTTP. The web page words the ones people can fix by itself.
 namespace shortlinks
 
 /// Logs storage causes for the operator. The caller only learns that the store failed.
 pub fn problem(e: shortlinks.links.Error) -> http.Answered needs { std.sys.Stdio } {
     let (status, detail): (u16, str) = match e {
-        .Invalid { detail } => (422, detail.clone())
+        .BadUrl(why) => (422, url_detail(why))
+        .BadCode(why) => (422, code_detail(why))
         .CodeTaken => (409, "code is already taken")
         .NotFound => (404, "no link has that code")
         .NoFreeCode => (503, "could not find a free code, try again")
@@ -14,4 +15,22 @@ pub fn problem(e: shortlinks.links.Error) -> http.Answered needs { std.sys.Stdio
         }
     }
     http.Answered { answer: http.problem(status, detail) }
+}
+
+priv fn url_detail(why: shortlinks.links.UrlProblem) -> str {
+    match why {
+        .TooLong => "url is longer than ${shortlinks.links.MAX_URL_LEN} bytes"
+        .NotAbsolute => "url is not a valid absolute URL"
+        .NotHttp => "url must start with http:// or https://"
+        .NoHost => "url has no host"
+        .HasCredentials => "url must not contain a user or password"
+    }
+}
+
+priv fn code_detail(why: shortlinks.links.CodeProblem) -> str {
+    match why {
+        .WrongLength => "code must have ${shortlinks.links.MIN_CODE_LEN} to ${shortlinks.links.MAX_CODE_LEN} characters"
+        .WrongCharacter => "code can only have letters, digits, - and _"
+        .Reserved => "code is reserved"
+    }
 }

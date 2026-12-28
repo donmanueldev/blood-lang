@@ -1,0 +1,68 @@
+/// The little JavaScript that htmx doesn't cover: the clipboard, dates and lost connections.
+namespace shortlinks.web
+
+priv const SCRIPT: str = r##"'use strict';
+
+const COPIED_MS = 2000;
+const byId = (id) => document.getElementById(id);
+
+function trouble(message) {
+  byId('trouble').textContent = message;
+  byId('trouble').hidden = !message;
+}
+
+async function copy(button) {
+  button.dataset.label ??= button.textContent;
+  let message = 'Copiado';
+  try {
+    await navigator.clipboard.writeText(button.dataset.copy);
+  } catch {
+    message = 'No se pudo copiar';
+  }
+  button.textContent = byId('announcement').textContent = message;
+  clearTimeout(button.timer);
+  button.timer = setTimeout(() => {
+    button.textContent = button.dataset.label;
+    byId('announcement').textContent = '';
+  }, COPIED_MS);
+}
+
+// Only the browser knows the person's time zone, so days are worked out here.
+function day(iso) {
+  const date = new Date(iso);
+  const now = new Date();
+  if (now - date < 60_000) return 'ahora';
+  const midnight = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const days = Math.round((midnight(now) - midnight(date)) / 86_400_000);
+  if (days <= 0) return 'hoy';
+  if (days === 1) return 'ayer';
+  const year = date.getFullYear() === now.getFullYear() ? undefined : 'numeric';
+  return date.toLocaleDateString('es', { day: 'numeric', month: 'short', year });
+}
+
+document.addEventListener('htmx:load', (event) => {
+  for (const time of event.detail.elt.querySelectorAll('time')) {
+    time.textContent = day(time.dateTime);
+    time.title = new Date(time.dateTime).toLocaleString('es');
+  }
+});
+
+document.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-copy]');
+  if (button) copy(button);
+});
+
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') document.querySelector('.keep')?.click();
+});
+
+// Visits happen in other tabs, so look again whenever someone comes back to this one.
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) window.htmx?.trigger(document.body, 'links-changed');
+});
+
+document.addEventListener('htmx:beforeRequest', () => trouble(''));
+document.addEventListener('htmx:sendError', () => trouble('No hay respuesta del servidor. Comprueba que siga en marcha e inténtalo de nuevo.'));
+document.addEventListener('htmx:responseError', () => trouble('No se pudo completar. Recarga la página e inténtalo de nuevo.'));
+if (!window.htmx) trouble('No se pudo cargar una parte de la página. Revisa tu conexión a internet y recárgala.');
+"##
