@@ -1,0 +1,112 @@
+namespace flight
+
+/// The land is a square this many steps a side. It joins up with itself at the edges, so flying
+/// off one side comes back on the other.
+pub const SIDE: u64 = 1024
+pub const WATER_LEVEL: f32 = 38.0
+priv const HIGHEST: f32 = 230.0
+
+/// Direction of the sun over the map. East is +x and south is +y.
+pub const SUN_HEADING: f32 = -1.0
+
+priv const WATER: u32 = 0x266896
+priv const BEACH: u32 = 0xc4b278
+priv const MEADOW: u32 = 0x407a3a
+priv const FOREST: u32 = 0x265830
+priv const EARTH: u32 = 0x686254
+priv const SCREE: u32 = 0x504a44
+priv const CLIFF: u32 = 0x70665c
+priv const SHADED_CLIFF: u32 = 0x544c48
+priv const SNOW: u32 = 0xecf2f8
+
+/// Mountains, lakes and what covers them, worked out once before take-off.
+pub struct Land {
+    priv seed: u64
+    priv heights: Vec<f32>
+    /// Colour of each spot with the sun's shading already in it.
+    priv colors: Vec<u32>
+}
+
+pub fn Land.new(seed: u64) -> Land {
+    let land = Land { seed, heights: Vec.with_capacity<f32>(SIDE * SIDE), colors: Vec.with_capacity<u32>(SIDE * SIDE) }
+    for y in 0..SIDE {
+        for x in 0..SIDE { land.heights.push(raise(seed, x, y)) }
+    }
+    let sun_x = std.f32.cos(SUN_HEADING)
+    let sun_y = std.f32.sin(SUN_HEADING)
+    for y in 0..SIDE {
+        for x in 0..SIDE { land.colors.push(land.cover(x, y, sun_x, sun_y)) }
+    }
+    land
+}
+
+/// Index of the spot under map position `x`, `y`, which may be off any edge.
+pub fn spot(x: f32, y: f32) -> u64 { wrap(y) * SIDE + wrap(x) }
+
+priv fn wrap(at: f32) -> u64 { (std.f32.floor(at).to_i64() & (SIDE - 1).to_i64()).to_u64() }
+
+pub fn Land.height(land: Land, spot: u64) -> f32 { land.heights[spot] }
+
+pub fn Land.color(land: Land, spot: u64) -> u32 { land.colors[spot] }
+
+/// Height of one spot: six layers of noise, each half as wide as the last. The three widest are
+/// folded in the middle, which is what turns hills into ridges.
+priv fn raise(seed: u64, x: u64, y: u64) -> f32 {
+    let sum = 0.0f32
+    let weight = 1.0f32
+    let total = 0.0f32
+    let cells = 10u64
+    for layer in 0..6 {
+        let n = noise(seed + layer, x, y, cells)
+        sum = sum + weight * (if layer < 3 { 1.0 - std.f32.abs(2.0 * n - 1.0) } else { n })
+        total = total + weight
+        weight = weight * 0.48
+        cells = cells * 2
+    }
+    std.f32.max(WATER_LEVEL, std.f32.pow(sum / total, 2.3) * HIGHEST)
+}
+
+/// Smooth noise from 0 to 1 with `cells` cells to a side of the map, matching at the edges.
+priv fn noise(seed: u64, x: u64, y: u64, cells: u64) -> f32 {
+    let scale = cells.to_f32() / SIDE.to_f32()
+    let fx = x.to_f32() * scale
+    let fy = y.to_f32() * scale
+    let left = fx.to_u64()
+    let top = fy.to_u64()
+    let u = ease(fx - left.to_f32())
+    let v = ease(fy - top.to_f32())
+    let right = (left + 1) % cells
+    let bottom = (top + 1) % cells
+    let above = chance(seed, left, top) * (1.0 - u) + chance(seed, right, top) * u
+    let below = chance(seed, left, bottom) * (1.0 - u) + chance(seed, right, bottom) * u
+    above * (1.0 - v) + below * v
+}
+
+/// Slows down at both ends of 0 to 1.
+pub fn ease(t: f32) -> f32 { t * t * (3.0 - 2.0 * t) }
+
+/// A number from 0 to 1 that is always the same for the same place.
+pub fn chance(seed: u64, x: u64, y: u64) -> f32 {
+    let mixed = std.rand.splitmix_mix(std.rand.splitmix_mix(seed) ^ (x << 32) ^ y)
+    (mixed >> 40).to_f32() / 16777216.0
+}
+
+priv fn Land.cover(land: Land, x: u64, y: u64, sun_x: f32, sun_y: f32) -> u32 {
+    let height = land.heights[y * SIDE + x]
+    if height <= WATER_LEVEL { return WATER }
+    let last = SIDE - 1
+    let east = land.heights[y * SIDE + ((x + 1) & last)] - land.heights[y * SIDE + ((x + last) & last)]
+    let south = land.heights[((y + 1) & last) * SIDE + x] - land.heights[((y + last) & last) * SIDE + x]
+    let steep = std.f32.hypot(east, south)
+    let grain = chance(land.seed + 99, x, y)
+    let ground = if height < 44.0 { rgb(BEACH) }
+        else if height > 132.0 && steep < 15.0 { rgb(SNOW) }
+        else if steep > 9.0 { blend(rgb(CLIFF), rgb(SHADED_CLIFF), grain) }
+        else if height < 84.0 { blend(rgb(MEADOW), rgb(FOREST), grain) }
+        else if height < 118.0 { blend(rgb(EARTH), rgb(SCREE), grain) }
+        else { rgb(SNOW) }
+    // Ground that rises away from the sun faces it.
+    let facing = -(east * sun_x + south * sun_y)
+    let light = std.f32.clamp(0.82 + facing * 0.047, 0.38, 1.25)
+    hex(under(ground, [light, light, light]))
+}

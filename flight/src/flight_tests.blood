@@ -1,0 +1,210 @@
+namespace flight
+
+/// The text of one row, without the spaces after it.
+priv fn row_text(grid: terminal.Grid, row: u64) -> str {
+    let text = ""
+    for col in 0..grid.cols { text = "${text}${terminal.cell_text(grid, col, row)}" }
+    text.trim_end()
+}
+
+priv fn same(a: terminal.Grid, b: terminal.Grid) -> bool {
+    for row in 0..a.rows {
+        for col in 0..a.cols {
+            let left = terminal.cell(a, col, row)
+            let right = terminal.cell(b, col, row)
+            if left.a != right.a || left.b != right.b { return false }
+        }
+    }
+    true
+}
+
+/// Flies `frames` frames and returns the last one.
+priv fn film(mut trip: Trip, cols: u64, rows: u64, frames: u64) -> terminal.Grid {
+    for _ in 0..frames { trip.step() }
+    let grid = terminal.new_grid(cols, rows)
+    trip.draw(mut grid)
+    grid
+}
+
+priv fn brightness(hex: u32) -> f32 {
+    let color = rgb(hex)
+    color[0] + color[1] + color[2]
+}
+
+test "the land has lakes, woods and snow, and the same seed makes the same land" {
+    let land = Land.new(1)
+    let again = Land.new(1)
+    let other = Land.new(2)
+    let water = 0u64
+    let snow = 0u64
+    let changed = 0u64
+    for i in 0..SIDE * SIDE {
+        assert land.height(i) >= WATER_LEVEL && land.height(i) <= 230.0
+        if land.height(i) == WATER_LEVEL { water = water + 1 }
+        if land.height(i) > 132.0 { snow = snow + 1 }
+        assert land.height(i) == again.height(i) && land.color(i) == again.color(i)
+        if land.height(i) != other.height(i) { changed = changed + 1 }
+    }
+    let all = SIDE * SIDE
+    assert water > all / 50 && water < all / 2
+    assert snow > all / 50 && snow < all / 2
+    assert changed > all / 2
+}
+
+test "the land joins up with itself at the edges" {
+    let land = Land.new(3)
+    let last = SIDE.to_f32() - 1.0
+    assert spot(-1.0, 5.0) == spot(last, 5.0)
+    assert spot(5.0, SIDE.to_f32()) == spot(5.0, 0.0)
+    assert spot(-0.5, 0.0) == spot(last, 0.0)
+    // No cliff at the seam: a step across it is like any other step.
+    let seam = 0.0f32
+    let inside = 0.0f32
+    for i in 0..SIDE {
+        let y = i.to_f32()
+        seam = std.f32.max(seam, std.f32.abs(land.height(spot(last, y)) - land.height(spot(0.0, y))))
+        inside = std.f32.max(inside, std.f32.abs(land.height(spot(500.0, y)) - land.height(spot(501.0, y))))
+    }
+    assert seam < inside * 2.0 + 1.0
+}
+
+test "the plane never touches the land, however it is flown" {
+    let land = Land.new(4)
+    let rng = std.rand.seeded(4)
+    let plane = Plane.new(land, 10.0, 10.0, 0.5)
+    for frame in 0..20000 {
+        if frame % 3 == 0 { plane.press(.Down) }
+        if rng.below(20) == 0 { plane.press(if rng.below(2) == 0 { .Left } else { .Right }) }
+        plane.step(land)
+        assert plane.altitude >= land.height(spot(plane.x, plane.y)) + 5.99
+        assert plane.x >= 0.0 && plane.x <= SIDE.to_f32() && plane.y >= 0.0 && plane.y <= SIDE.to_f32()
+    }
+}
+
+test "holding a key turns the plane and letting go straightens it" {
+    let land = Land.new(5)
+    let plane = Plane.new(land, 10.0, 10.0, 1.0)
+    // A terminal sends the first press, waits, then repeats.
+    plane.press(.Right)
+    for _ in 0..12 { plane.step(land) }
+    for _ in 0..20 {
+        plane.press(.Right)
+        plane.step(land)
+        plane.step(land)
+    }
+    assert plane.bank > 0.8
+    for _ in 0..60 { plane.step(land) }
+    assert plane.bank < 0.35
+}
+
+test "a reported release ends the climb early and the other key takes over" {
+    let land = Land.new(5)
+    let one = Plane.new(land, 10.0, 10.0, 1.0)
+    let two = one
+    one.press(.Up)
+    two.press(.Up)
+    two.release(.Down)
+    for _ in 0..5 { one.step(land); two.step(land) }
+    assert one.climb == two.climb && one.climb > 0.2
+    two.release(.Up)
+    for _ in 0..8 { one.step(land); two.step(land) }
+    assert two.climb < one.climb
+    one.press(.Down)
+    for _ in 0..16 { one.step(land) }
+    assert one.climb < 0.0
+}
+
+test "a tap shorter than a frame still steers" {
+    let land = Land.new(5)
+    let tapped = Plane.new(land, 10.0, 10.0, 1.0)
+    let left_alone = tapped
+    tapped.press(.Right)
+    tapped.release(.Right)
+    for _ in 0..4 { tapped.step(land); left_alone.step(land) }
+    assert tapped.bank > left_alone.bank + 0.1
+}
+
+test "the light goes round and L jumps to the next one" {
+    let clock = Clock.dawn()
+    assert clock.light().name == "Amanecer"
+    for name in ["Día", "Atardecer", "Noche", "Amanecer"] {
+        clock.skip()
+        assert clock.light().name == name
+    }
+    let seen = 1u64
+    let last = "Amanecer"
+    for _ in 0..3600 {
+        clock.step()
+        let now = clock.light().name
+        if now != last { seen = seen + 1; last = now }
+    }
+    assert seen == 5
+}
+
+test "the sky is above, the land below, and night is darker than day" {
+    let trip = Trip.new(6, 80, 24)
+    trip.clock.skip()
+    let _ = film(mut trip, 80, 24, 1)
+    let top = trip.view.pixel(40, 0)
+    assert top & 0xff > (top >> 16) & 0xff
+    let day = 0.0f32
+    for x in 0..80 { day = day + brightness(trip.view.pixel(x, 45)) }
+    trip.clock.skip()
+    trip.clock.skip()
+    let _ = film(mut trip, 80, 24, 0)
+    let night = 0.0f32
+    for x in 0..80 { night = night + brightness(trip.view.pixel(x, 45)) }
+    assert night < day * 0.6
+}
+
+test "the same seed and keys fly the same flight" {
+    let one = Trip.new(7, 60, 20)
+    let two = Trip.new(7, 60, 20)
+    one.plane.press(.Left)
+    two.plane.press(.Left)
+    let first = film(mut one, 60, 20, 40)
+    assert same(first, film(mut two, 60, 20, 40))
+    assert !same(first, film(mut one, 60, 20, 1))
+}
+
+test "the flight fits any size" {
+    let trip = Trip.new(8, 80, 24)
+    for (cols, rows) in [(1u64, 1u64), (0u64, 0u64), (3u64, 4u64), (300u64, 5u64), (1u64, 60u64), (200u64, 60u64), (80u64, 24u64)] {
+        trip.resize(cols, rows)
+        let grid = film(mut trip, cols, rows, 3)
+        assert grid.cols == cols && grid.rows == rows
+    }
+}
+
+test "the instruments read well and drop the keys when there is no room" {
+    let trip = Trip.new(9, 120, 30)
+    trip.plane.altitude = 100.0
+    trip.plane.heading = 0.0
+    let wide = row_text(film(mut trip, 120, 30, 0), 29)
+    assert wide.starts_with(" Altura 1800 m  Rumbo E  Amanecer  ")
+    assert wide.ends_with("←→ gira  ↑↓ altura  L luz  Q salir")
+    trip.resize(50, 20)
+    assert row_text(film(mut trip, 50, 20, 0), 19) == " Altura 1800 m  Rumbo E  Amanecer"
+    trip.resize(20, 3)
+    assert !row_text(film(mut trip, 20, 3, 0), 2).contains("Altura")
+}
+
+test "the compass names the nearest wind" {
+    let quarter = std.f32.PI / 2.0
+    assert compass(0.0) == "E" && compass(quarter) == "S" && compass(quarter * 2.0) == "O" && compass(quarter * 3.0) == "N"
+    assert compass(quarter * 3.5) == "NE" && compass(quarter * 3.99) == "E" && compass(-0.1) == "E"
+}
+
+priv fn key(code: u32, mods: u8, kind: u8) -> terminal.Event { .Key { code, mods, kind } }
+
+test "keys do what the instruments say" {
+    assert command_for(key(terminal.KEY_LEFT, 0, 1)) is .Some(.Press(.Left))
+    assert command_for(key(terminal.KEY_UP, 0, 2)) is .Some(.Press(.Up))
+    assert command_for(key(terminal.KEY_UP, 0, terminal.KEY_RELEASE)) is .Some(.Release(.Up))
+    assert command_for(key('l', 0, 1)) is .Some(.NextLight)
+    assert command_for(key('L', 0, 1)) is .Some(.NextLight)
+    for code in [terminal.KEY_ESCAPE, 'q', 'Q'] { assert command_for(key(code, 0, 1)) is .Some(.Quit) }
+    assert command_for(key('c', terminal.MOD_CTRL, 1)) is .Some(.Quit)
+    assert command_for(key('c', 0, 1)) is .None
+    assert command_for(key('q', 0, terminal.KEY_RELEASE)) is .None
+}

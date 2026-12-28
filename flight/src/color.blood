@@ -1,0 +1,22 @@
+namespace flight
+
+/// A colour as red, green and blue from 0 to 255, kept as floats while it is being mixed.
+pub fn rgb(hex: u32) -> [f32; 3] {
+    [((hex >> 16) & 0xff).to_f32(), ((hex >> 8) & 0xff).to_f32(), (hex & 0xff).to_f32()]
+}
+
+/// The nearest colour that can be shown, as 0xRRGGBB.
+pub fn hex(color: [f32; 3]) -> u32 { (channel(color[0]) << 16) | (channel(color[1]) << 8) | channel(color[2]) }
+
+priv fn channel(value: f32) -> u32 { std.f32.clamp(value, 0.0, 255.0).to_u32() }
+
+/// The colour `amount` of the way from `from` to `to`, `amount` being 0 to 1.
+pub fn blend(from: [f32; 3], to: [f32; 3], amount: f32) -> [f32; 3] {
+    let keep = 1.0 - amount
+    [from[0] * keep + to[0] * amount, from[1] * keep + to[1] * amount, from[2] * keep + to[2] * amount]
+}
+
+/// `color` seen under a light of colour `light`, where 1 leaves a channel as it is.
+pub fn under(color: [f32; 3], light: [f32; 3]) -> [f32; 3] {
+    [color[0] * light[0], color[1] * light[1], color[2] * light[2]]
+}

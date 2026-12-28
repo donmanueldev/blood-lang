@@ -1,0 +1,89 @@
+namespace flight
+
+priv const FRAME_NS: u64 = 33_333_333
+
+/// Why the flight could not go on.
+@derive(Copy)
+pub enum PlayError { NotATerminal, Terminal { code: i32 } }
+
+/// What a key does.
+@derive(Copy)
+pub enum Command { Press(Stick), Release(Stick), NextLight, Quit }
+
+/// Flies on the whole terminal until q, Esc or Ctrl-C, then puts the terminal back.
+pub fn play()
+    needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env }
+    fails { PlayError }
+{
+    let host = terminal.Host.open_options(terminal.HostOptions { mouse: false })
+    let on_terminal = host.is_tty()
+    if on_terminal { run(mut host) }
+    let code = terminal.Host.close(move host)
+    if !on_terminal { fail PlayError.NotATerminal }
+    if code != 0 { fail PlayError.Terminal { code } }
+}
+
+priv fn run(mut host: terminal.Host) needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env } {
+    let size = host.size()
+    let screen = terminal.Screen.from_caps(terminal.caps_from_env(), ui.tokens.Theme.Dark, size.ws_col, size.ws_row)
+    terminal.hide_cursor(mut screen.grid)
+    let cols = screen.grid.cols
+    let rows = screen.grid.rows
+    let trip = Trip.new(host.now(), cols, rows)
+    let input: [u8; 4096] = [0; 4096]
+    let frame = 0u64
+    let due = host.now()
+    loop {
+        if screen.grid.cols != cols || screen.grid.rows != rows {
+            cols = screen.grid.cols
+            rows = screen.grid.rows
+            trip.resize(cols, rows)
+            // Paint now rather than at the next frame, or the new space flashes empty.
+            due = host.now()
+        }
+        let bytes = 0u64
+        let now = host.now()
+        if now >= due {
+            trip.step()
+            trip.draw(mut screen.grid)
+            frame = frame + 1
+            bytes = screen.present(frame)
+            // A slow frame pushes the next one back instead of leaving a queue to catch up on.
+            due = std.num.max(due + FRAME_NS, now + FRAME_NS / 4)
+        }
+        if !host.show(mut screen, bytes) { return }
+        let got = host.read(screen.wait_deadline(due), mut input)
+        if got < 0 { return }
+        screen.keys_from_host(host)
+        loop {
+            let event = screen.read_event(input[0..got.to_u64()])
+            if event is .None { break }
+            if command_for(event) is .Some(command) {
+                match command {
+                    .Press(stick) => trip.plane.press(stick),
+                    .Release(stick) => trip.plane.release(stick),
+                    .NextLight => trip.clock.skip(),
+                    .Quit => return,
+                }
+            }
+        }
+    }
+}
+
+/// What `event` asks for, if anything. Letters work with Caps Lock on too.
+pub fn command_for(event: terminal.Event) -> Option<Command> {
+    if event is .Key { code, mods, kind, .. } {
+        let stick: Option<Stick> = if code == terminal.KEY_LEFT { .Some(.Left) }
+            else if code == terminal.KEY_RIGHT { .Some(.Right) }
+            else if code == terminal.KEY_UP { .Some(.Up) }
+            else if code == terminal.KEY_DOWN { .Some(.Down) }
+            else { .None }
+        let released = kind == terminal.KEY_RELEASE
+        if stick is .Some(way) { return .Some(if released { .Release(way) } else { .Press(way) }) }
+        if released { return .None }
+        if code == terminal.KEY_ESCAPE || event.types('q') || event.types('Q') { return .Some(.Quit) }
+        if code == 'c' && mods == terminal.MOD_CTRL { return .Some(.Quit) }
+        if event.types('l') || event.types('L') { return .Some(.NextLight) }
+    }
+    .None
+}
