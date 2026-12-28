@@ -1,0 +1,38 @@
+namespace shortlinks
+
+priv fn url_ok(raw: str) -> bool { (try check_url(raw)).is_ok() }
+
+priv fn code_ok(code: str) -> bool { (try check_code(code)).is_ok() }
+
+test "only http and https URLs with a host pass" {
+    assert url_ok("https://example.com/path?q=1#top")
+    assert url_ok("http://127.0.0.1:3000")
+    assert !url_ok("")
+    assert !url_ok("example.com")
+    assert !url_ok("javascript:alert(1)")
+    assert !url_ok("file:///etc/passwd")
+    assert !url_ok("https://user:secret@example.com")
+}
+
+test "URLs are stored in a form that is safe in a header" {
+    assert check_url("https://example.com/a\r\nSet-Cookie: x=1")? == "https://example.com/aSet-Cookie:%20x=1"
+    assert check_url("https://example.com/ñ")? == "https://example.com/%C3%B1"
+}
+
+test "URLs over the limit are refused, before and after encoding" {
+    let room = MAX_URL_LEN - "https://a.io/".len()
+    assert url_ok("https://a.io/${"x".repeat(room)}")
+    assert !url_ok("https://a.io/${"x".repeat(room + 1)}")
+    assert !url_ok("https://a.io/${"ñ".repeat(room / 2)}")
+}
+
+test "codes accept letters, digits, - and _ within the length limits" {
+    assert code_ok("abc") && code_ok("My_Code-9") && code_ok("a".repeat(32))
+    assert !code_ok("ab") && !code_ok("a".repeat(33))
+    assert !code_ok("a/b") && !code_ok("a b") && !code_ok("ñandu") && !code_ok("a.b")
+    assert !code_ok("api")
+}
+
+test "random codes are always valid codes" (seed: u64) {
+    provide { std.sys.Random.Live } { assert code_ok(random_code()?) }
+}

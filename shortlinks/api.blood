@@ -1,0 +1,116 @@
+/// The HTTP API: routes, JSON shapes and how each failure is answered.
+namespace shortlinks
+
+/// A short link as callers see it.
+@derive(std.Json, Eq, Show)
+pub struct Link {
+    pub code: str,
+    pub short_url: str,
+    pub url: str,
+    pub hits: u64,
+    pub created_at: str,
+}
+
+/// The body of `POST /api/links`. Without `code`, the API picks a random one.
+@derive(std.Json)
+pub struct Link.Draft {
+    pub url: str,
+    pub code: Option<str> = .None,
+}
+
+@derive(http.Api)
+@http.Api(description: "Short links")
+pub service Links {
+    @http.post(path: "/api/links", status: 201)
+    @http.body(draft)
+    fn add(draft: Link.Draft) -> Link fails { http.Answered }
+
+    @http.get(path: "/api/links")
+    fn list() -> Vec<Link> fails { http.Answered }
+
+    @http.get(path: "/api/links/{code}")
+    fn get(code: str) -> Link fails { http.Answered }
+
+    @http.delete(path: "/api/links/{code}")
+    fn remove(code: str) -> () fails { http.Answered }
+
+    @http.get(path: "/{code}")
+    fn follow(code: str) -> http.Response fails { http.Answered }
+
+    /// Without this, the router answers HEAD through `follow`, and link previews count as visits.
+    @http.head(path: "/{code}")
+    fn peek(code: str) -> http.Response fails { http.Answered }
+}
+
+priv const RANDOM_ATTEMPTS: u64 = 5
+
+/// Keeps links in `sql.Db`. `base_url` goes in front of each code to form `short_url`.
+pub layer Links.Sql(base_url: str): Links needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    fn add(draft: Link.Draft) -> Link fails { http.Answered } {
+        let url = try { check_url(draft.url)? } catch { Invalid { detail } => fail refuse(422, detail) }
+        if draft.code is .Some(code) {
+            try { check_code(code)? } catch { Invalid { detail } => fail refuse(422, detail) }
+            let saved = try { insert(code, url)? } catch { e => fail storage_failed(e) }
+            let record = saved ?? fail refuse(409, "code is already taken")
+            return to_link(record, base_url)
+        }
+        for _ in 0..RANDOM_ATTEMPTS {
+            let code = try { random_code()? } catch { _ => fail refuse(503, "could not generate a code") }
+            let saved = try { insert(code, url)? } catch { e => fail storage_failed(e) }
+            if saved is .Some(record) { return to_link(record, base_url) }
+        }
+        fail refuse(503, "could not find a free code, try again")
+    }
+
+    fn list() -> Vec<Link> fails { http.Answered } {
+        let records = try { shortlinks.list()? } catch { e => fail storage_failed(e) }
+        [to_link(record, base_url) for record in records]
+    }
+
+    fn get(code: str) -> Link fails { http.Answered } {
+        let found = try { find(code)? } catch { e => fail storage_failed(e) }
+        to_link(found ?? fail not_found(), base_url)
+    }
+
+    fn remove(code: str) -> () fails { http.Answered } {
+        let existed = try { shortlinks.remove(code)? } catch { e => fail storage_failed(e) }
+        if !existed { fail not_found() }
+    }
+
+    fn follow(code: str) -> http.Response fails { http.Answered } {
+        let found = try { visit(code)? } catch { e => fail storage_failed(e) }
+        redirect(found ?? fail not_found())
+    }
+
+    fn peek(code: str) -> http.Response fails { http.Answered } {
+        let found = try { find(code)? } catch { e => fail storage_failed(e) }
+        redirect(found ?? fail not_found())
+    }
+}
+
+// 302 and no-store: a browser that remembered the redirect would skip us, and the visit count.
+priv fn redirect(record: Record) -> http.Response {
+    http.Response.empty(302).with_header("Location", record.url).with_header("Cache-Control", "no-store")
+}
+
+priv fn to_link(record: Record, base_url: str) -> Link {
+    Link {
+        code: record.code.clone(),
+        short_url: "$base_url/${record.code}",
+        url: record.url.clone(),
+        hits: record.hits,
+        created_at: record.created_at.clone(),
+    }
+}
+
+priv fn refuse(status: u16, detail: str) -> http.Answered {
+    http.Answered { answer: http.problem(status, detail) }
+}
+
+priv fn not_found() -> http.Answered { refuse(404, "no link has that code") }
+
+/// Logs the cause for the operator and tells the caller only that it failed.
+priv fn storage_failed(e: sql.Error) -> http.Answered needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("shortlinks: database error: $e")
+    refuse(500, "the link store failed")
+}

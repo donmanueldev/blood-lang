@@ -1,0 +1,27 @@
+namespace shortlinks
+
+test "settings have local defaults" {
+    provide { std.sys.Env.Empty } {
+        let config = Config.from_env()?
+        assert config.port == 8080
+        assert config.db == "shortlinks.db"
+        assert config.base_url == "http://localhost:8080"
+    }
+}
+
+test "settings come from the environment" {
+    let env = std.sys.EnvMap.from([("PORT", "9000"), ("LINKS_DB", "/data/l.db"), ("BASE_URL", "https://sho.rt/")])?
+    provide { std.sys.Env.Fixed(move env) } {
+        let config = Config.from_env()?
+        assert config.port == 9000
+        assert config.db == "/data/l.db"
+        assert config.base_url == "https://sho.rt"
+    }
+}
+
+test "a bad port is refused" {
+    for port in ["0", "65536", "http"] {
+        let env = std.sys.EnvMap.from([("PORT", port.clone())])?
+        provide { std.sys.Env.Fixed(move env) } { assert (try Config.from_env()) is .Err(_) }
+    }
+}

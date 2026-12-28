@@ -1,0 +1,14 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/shortlinks
+
+# Local databases
+*.db
+*.db-shm
+*.db-wal

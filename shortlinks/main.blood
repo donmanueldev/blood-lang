@@ -1,0 +1,68 @@
+/// Starts the server: reads settings, opens the database and serves until Ctrl-C.
+namespace shortlinks
+
+pub struct Config {
+    pub port: u16,
+    pub db: str,
+    pub base_url: str,
+}
+
+/// Settings from `PORT`, `LINKS_DB` and `BASE_URL`, each with a local default.
+pub fn Config.from_env() -> Config needs { std.sys.Env } fails { Invalid } {
+    let port: u16 = 8080
+    if std.sys.Env.var_non_empty("PORT") is .Some(raw) {
+        let n = std.num.parse_u64(raw) ?? 0
+        if n == 0 || n > 65535 { fail Invalid { detail: "PORT must be a number from 1 to 65535" } }
+        port = n.to_u16()
+    }
+    let base_url = "http://localhost:$port"
+    if std.sys.Env.var_non_empty("BASE_URL") is .Some(raw) {
+        base_url = trim_slashes(check_url(raw)?)
+    }
+    Config { port, db: std.sys.Env.var_non_empty("LINKS_DB") ?? "shortlinks.db", base_url }
+}
+
+/// `short_url` adds its own `/`, so `BASE_URL` must not end in one.
+priv fn trim_slashes(url: str) -> str {
+    let end = url.len()
+    while end > 0 && url.byte(end - 1) == '/' { end -= 1 }
+    url[0..end].clone()
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            let config = Config.from_env()?
+            provide { sql.sqlite.Open(config.db, .{}), Links.Sql(config.base_url), Links.Http.App } {
+                let _ = sql.migrate(migrations())?
+                serve(config)
+            }
+        } catch {
+            Invalid { detail } => stop(detail),
+            e => stop("database error: $e"),
+        }
+    }
+}
+
+/// Serves until Ctrl-C or a TERM signal, then lets open requests finish. Returns the exit status.
+priv fn serve(config: Config) -> u8 needs {
+    http.App, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio
+} {
+    try {
+        let listener = http.listen(config.port)?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer signals.close() ?? ()
+        std.sys.Stdio.eprintln("shortlinks: ${config.base_url} (database: ${config.db})")
+        http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })?
+        0
+    } catch {
+        std.sys.IoError { path, kind } => stop("i/o error: $kind $path"),
+        e => stop("route error: $e"),
+    }
+}
+
+priv fn stop(why: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("shortlinks: $why")
+    1
+}
