@@ -1,0 +1,189 @@
+/// The line itself, kept as files so that every session on the machine sees the same one.
+///
+/// Each command holds a ticket: a numbered file, locked for as long as its turno is alive. The
+/// system drops that lock however the process ends, so a ticket nobody has locked belongs to a
+/// session that is gone, and whoever finds it throws it away. Tickets are only made, looked at
+/// and thrown away while holding the register, or a ticket made an instant ago and not yet
+/// locked would look abandoned.
+namespace turno
+
+/// How long to wait for the register. Holding it takes a few file reads.
+priv const REGISTER_PATIENCE: std.time.Duration = std.time.Duration { ns: 10_000_000_000 }
+
+/// Only this user reads the tickets: a command line can carry a password.
+priv const OWNER_ONLY_DIR: u32 = 0o700
+priv const OWNER_ONLY_FILE: u32 = 0o600
+
+/// What a ticket says about its command. Times are wall-clock nanoseconds.
+@derive(Eq, Show, std.Json)
+pub struct Ticket {
+    command: str,
+    folder: str,
+    /// The turno process, which passes a `kill` on to its command.
+    pid: u32,
+    /// When it got in line or, once running, when it started.
+    since: i64,
+    running: bool,
+}
+
+pub struct Queue {
+    priv dir: str,
+}
+
+/// A place in line. It has to be given back with `leave`.
+pub linear struct Place {
+    priv number: u64,
+    priv path: str,
+    priv file: std.os.Fd,
+}
+
+/// A ticket whose turno is alive.
+priv struct Live {
+    number: u64,
+    name: str,
+    ticket: Ticket,
+}
+
+pub fn Queue.open(dir: str) -> Queue needs { std.sys.Fs } fails { std.sys.IoError } {
+    let queue = Queue { dir: dir.clone() }
+    let tickets = queue.tickets_dir()
+    if !std.sys.Fs.exists(tickets)? {
+        std.sys.Fs.make_dir_all(std.path.parent(dir) ?? "/")?
+        make_private_dir(dir)?
+        make_private_dir(tickets)?
+    }
+    queue
+}
+
+/// Gets in line, behind everybody already there.
+pub fn Queue.join(queue: Queue, ticket: Ticket) -> Place
+    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let register = queue.hold_register()?
+    defer std.sys.Fs.Lock.release(move register)
+    let line = queue.live()?
+    let number: u64 = if line.is_empty() { 1 } else { line[line.len() - 1].number + 1 }
+    let path = std.path.join(queue.tickets_dir(), ticket_name(number, ticket.pid))
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNew, OWNER_ONLY_FILE)?
+    errdefer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.lock(file, .ExclusiveNonBlocking)?
+    std.sys.Fs.write_all(file, std.json.encode(ticket))?
+    Place { number, path, file: move file }
+}
+
+/// The commands that go before this place, first in line first. Empty means it is your turn.
+pub fn Queue.ahead(queue: Queue, place: Place) -> Vec<Ticket>
+    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let register = queue.hold_register()?
+    defer std.sys.Fs.Lock.release(move register)
+    let ahead: Vec<Ticket> = []
+    for live in queue.live()? {
+        if live.number < place.number { ahead.push(live.ticket.clone()) }
+    }
+    ahead
+}
+
+/// Everybody in line, first in line first.
+pub fn Queue.everybody(queue: Queue) -> Vec<Ticket>
+    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let register = queue.hold_register()?
+    defer std.sys.Fs.Lock.release(move register)
+    let everybody: Vec<Ticket> = []
+    for live in queue.live()? { everybody.push(live.ticket.clone()) }
+    everybody
+}
+
+/// Whether the ticket called `name` is the one running now.
+pub fn Queue.is_running(queue: Queue, name: str) -> bool
+    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let register = queue.hold_register()?
+    defer std.sys.Fs.Lock.release(move register)
+    for live in queue.live()? {
+        if live.name == name { return live.ticket.running }
+    }
+    false
+}
+
+/// Changes what the ticket says, so others can see that the command is running.
+pub fn Queue.update(queue: Queue, place: Place, ticket: Ticket)
+    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let register = queue.hold_register()?
+    defer std.sys.Fs.Lock.release(move register)
+    let text = std.json.encode(ticket)
+    std.sys.Fs.truncate(place.file, 0)?
+    let _ = std.sys.Fs.write_at(place.file, 0, text)?
+}
+
+/// Tells this ticket apart from every other one, now and later.
+pub fn Place.name(place: Place) -> str {
+    std.path.file_name(place.path) ?? ""
+}
+
+/// Leaves the line, whether or not the command ran. The next look at the line throws the ticket
+/// away, as it does with one whose process died.
+pub fn Place.leave(move place: Place) needs { std.sys.Fs } {
+    let Place { number: _, path: _, file } = move place
+    std.sys.Fs.close_quiet(move file)
+}
+
+priv fn Queue.tickets_dir(queue: Queue) -> str {
+    std.path.join(queue.dir, "tickets")
+}
+
+priv fn Queue.hold_register(queue: Queue) -> std.sys.Fs.Lock
+    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Fs.lock_path_within(std.path.join(queue.dir, "register"), REGISTER_PATIENCE)?
+}
+
+/// The tickets in order, after throwing away the abandoned ones. Needs the register held.
+priv fn Queue.live(queue: Queue) -> Vec<Live> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let line: Vec<Live> = []
+    let dir = queue.tickets_dir()
+    for entry in std.sys.Fs.list(dir)? {
+        let .Some(number) = ticket_number(entry.name) else { continue }
+        let path = std.path.join(dir, entry.name)
+        let file = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move file)
+        if is_abandoned(file)? {
+            std.sys.Fs.remove(path)?
+            continue
+        }
+        line.push(Live { number, name: entry.name.clone(), ticket: read_ticket(file)? })
+    }
+    line.sort_by { a, b => a.number.cmp(b.number) }
+    line
+}
+
+/// Whether nobody holds the ticket's lock.
+priv fn is_abandoned(file: std.os.Fd) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    match try std.sys.Fs.lock(file, .SharedNonBlocking) {
+        .Ok => true,
+        .Err(error) => if error.kind is .WouldBlock { false } else { fail error },
+    }
+}
+
+/// A live ticket that can't be read still holds its place: only its description is lost.
+priv fn read_ticket(file: std.os.Fd) -> Ticket needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(file, 0, std.sys.Fs.size(file)?, mut bytes)?
+    try { std.json.decode<Ticket>(bytes.to_str()?)? } catch {
+        std.Malformed | std.json.Bad { .. } => Ticket { command: "?", folder: "?", pid: 0, since: 0, running: false }
+    }
+}
+
+/// `12-4310`: the place in line and the process, so that no name is ever used twice.
+priv fn ticket_name(number: u64, pid: u32) -> str {
+    "$number-$pid"
+}
+
+priv fn ticket_number(name: str) -> Option<u64> {
+    let dash = name.find("-") catch { NotFound => return .None }
+    try { .Some(std.num.parse_u64(name[0..dash])?) } catch {
+        std.Malformed | std.Overflow => .None
+    }
+}
+
+priv fn make_private_dir(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let made = try std.sys.Fs.create_dir_mode_os(std.path.OsPath.from_str(path), OWNER_ONLY_DIR)
+    // Another session can make it first.
+    if made is .Err(error) && !(error.kind is .Exists) { fail error }
+}

@@ -1,0 +1,173 @@
+namespace turno
+
+priv const SOON: i64 = 1_000_000_000
+
+priv fn a_ticket(command: str, pid: u32) -> Ticket {
+    Ticket { command: command.clone(), folder: "/work", pid, since: 0, running: false }
+}
+
+priv fn commands(tickets: Vec<Ticket>) -> str {
+    let names: Vec<str> = []
+    for ticket in tickets { names.push(ticket.command.clone()) }
+    std.text.join(names, " ")
+}
+
+test "the first in line has nobody ahead, and the next waits for it to leave" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let queue = Queue.open("/state/turno")?
+        let second = {
+            let first = queue.join(a_ticket("first", 10))?
+            defer first.leave()
+            let second = queue.join(a_ticket("second", 20))?
+            errdefer second.leave()
+            assert queue.ahead(first)?.is_empty()
+            assert commands(queue.ahead(second)?) == "first"
+            second
+        }
+        defer second.leave()
+        assert queue.ahead(second)?.is_empty()
+        assert commands(queue.everybody()?) == "second"
+    }
+}
+
+test "whoever arrives goes behind the ones waiting, even when the first has left" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let queue = Queue.open("/state/turno")?
+        let second = {
+            let first = queue.join(a_ticket("first", 10))?
+            defer first.leave()
+            queue.join(a_ticket("second", 20))?
+        }
+        defer second.leave()
+        let third = queue.join(a_ticket("third", 5))?
+        defer third.leave()
+        assert queue.ahead(second)?.is_empty()
+        assert commands(queue.ahead(third)?) == "second"
+    }
+}
+
+test "a line of more than nine keeps its order" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let queue = Queue.open("/state/turno")?
+        let places: Vec<Place> = Vec.new_linear<Place>()
+        defer places.drain_with { move place => place.leave() }
+        for i: u32 in 0..12 { places.push_linear(queue.join(a_ticket("c$i", 100 - i))?) }
+        assert commands(queue.everybody()?) == "c0 c1 c2 c3 c4 c5 c6 c7 c8 c9 c10 c11"
+    }
+}
+
+test "a ticket nobody has locked is thrown away, and files that aren't tickets stay" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let queue = Queue.open("/state/turno")?
+        std.sys.write_text("/state/turno/tickets/1-10", std.json.encode(a_ticket("dead", 10)))?
+        std.sys.write_text("/state/turno/tickets/notes.txt", "mine")?
+        let place = queue.join(a_ticket("alive", 20))?
+        defer place.leave()
+        assert queue.ahead(place)?.is_empty()
+        assert !std.sys.Fs.exists("/state/turno/tickets/1-10")?
+        assert std.sys.Fs.exists("/state/turno/tickets/notes.txt")?
+    }
+}
+
+test "a ticket that can't be read still holds its place" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let queue = Queue.open("/state/turno")?
+        let first = queue.join(a_ticket("first", 10))?
+        defer first.leave()
+        std.sys.Fs.truncate(first.file, 3)?
+        let second = queue.join(a_ticket("second", 20))?
+        defer second.leave()
+        assert commands(queue.ahead(second)?) == "?"
+    }
+}
+
+test "a ticket counts as running only between its start and its end" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let queue = Queue.open("/state/turno")?
+        let name = {
+            let ticket = a_ticket("a much longer command than the next", 10)
+            let place = queue.join(ticket)?
+            defer place.leave()
+            assert !queue.is_running(place.name())?
+            ticket.command = "short"
+            ticket.running = true
+            queue.update(place, ticket)?
+            assert queue.is_running(place.name())?
+            assert commands(queue.everybody()?) == "short"
+            place.name()
+        }
+        assert !queue.is_running(name)?
+        assert !queue.is_running("../../etc/passwd")?
+    }
+}
+
+test "words after the command are the command's" {
+    assert read_order(["blood", "test", "--help"])? == Order.Run { words: ["blood", "test", "--help"] }
+    assert read_order(["--", "status", "-v"])? == Order.Run { words: ["status", "-v"] }
+    assert read_order(["status"])? == Order.Status
+    assert read_order(["-h"])? == Order.Help
+    assert (try read_order([])) == .Err(OrderError.NoCommand)
+    assert (try read_order(["--"])) == .Err(OrderError.NoCommand)
+    assert (try read_order(["status", "x"])) == .Err(OrderError.StatusTakesNothing)
+    assert (try read_order(["-x", "ls"])) == .Err(OrderError.UnknownOption { option: "-x" })
+}
+
+test "lapses read as a person would say them" {
+    assert say_lapse(-5) == "0 s"
+    assert say_lapse(59 * SOON) == "59 s"
+    assert say_lapse(130 * SOON) == "2 min 10 s"
+    assert say_lapse(3900 * SOON) == "1 h 5 min"
+}
+
+test "the waiting line names who is first and how many go before" {
+    let first = Ticket { command: "blood test", folder: "/Users/ana/fx", pid: 10, since: 0, running: true }
+    assert say_waiting([first.clone()], "/Users/ana", 130 * SOON)
+        == "turno: esperando a blood test (~/fx, lleva 2 min 10 s). Sigues tú."
+    assert say_waiting([first, a_ticket("npm test", 20)], "/Users/an", 5 * SOON)
+        == "turno: esperando a blood test (/Users/ana/fx, lleva 5 s). Hay 2 antes que tú."
+}
+
+test "the board lines up its columns" {
+    let running = Ticket { command: "blood test", folder: "/home/ana/fx", pid: 4312, since: 0, running: true }
+    let waiting = Ticket { command: "npm t", folder: "/home/ana", pid: 99, since: 90 * SOON, running: false }
+    assert say_board([running, waiting], "/home/ana", 130 * SOON) == """
+        Corriendo
+          blood test   2 min 10 s   ~/fx   PID 4312
+
+        Esperando
+          npm t        40 s         ~      PID 99
+
+        """
+    assert say_board([], "", 0) == "No hay nada corriendo ni esperando.\n"
+}
+
+test "a command reads as it was typed" {
+    assert say_command(["blood", "test", "-k", "two words", "", "it's"])
+        == "blood test -k 'two words' '' 'it'\\''s'"
+}
+
+test "a long command is cut between letters, and stays on one line" {
+    let long = "echo\nñññññññññññññññññññññññññññññññññññññññññññññññññ"
+    let cut = short(long)
+    assert cut.starts_with("echo ñ")
+    assert cut.ends_with("ñ…")
+    assert cut.len() <= LONGEST_COMMAND + 3
+}
+
+test "Ctrl-C while waiting leaves the line without running the command" {
+    provide {
+        std.sys.MemFs, std.sys.Clock.Test, std.sys.Env.Test, std.sys.Stdio.Capture,
+        std.sys.Process.Test, std.sys.Signals.Test
+    } {
+        let queue = Queue.open("/state/turno")?
+        let first = queue.join(a_ticket("first", 10))?
+        defer first.leave()
+        let second = queue.join(a_ticket("second", 20))?
+        defer second.leave()
+        let signals = std.sys.Signals.open([.Int])?
+        defer std.sys.Signals.close(move signals)?
+        std.sys.Signals.Test.inject(.Int)
+        assert wait_for_turn(queue, second, signals)? == .Some(std.sys.Signal.Int)
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("esperando a first")
+    }
+}

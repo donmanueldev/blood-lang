@@ -1,0 +1,110 @@
+/// One command's turn: wait in line, run it, and give the turn to the next.
+namespace turno
+
+/// Names the running ticket to the command, so that a turno inside it doesn't wait for itself.
+pub const TICKET_VARIABLE: str = "TURNO_TICKET"
+
+/// How often to look whether the turn has come.
+priv const LOOK_EVERY_NS: u64 = 250_000_000
+
+/// How often to look for signals while the command runs. Its end is noticed right away.
+priv const SIGNALS_EVERY_NS: u64 = 100_000_000
+
+pub enum TurnError {
+    /// The program can't be started, whatever its turn.
+    NoSuchCommand { program: str },
+}
+
+/// Runs `words` when their turn comes and tells how they ended. A signal that arrives before
+/// that takes the command out of the line, and it never runs.
+pub fn take_turn(queue: Queue, words: Vec<str>) -> std.sys.Exit
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Signals }
+    fails { std.sys.IoError, TurnError } {
+    if std.sys.which(words[0], .AllowScripts) is .None {
+        fail TurnError.NoSuchCommand { program: words[0].clone() }
+    }
+    let signals = std.sys.Signals.open([.Int, .Term, .Hup])?
+    defer { let _ = try std.sys.Signals.close(move signals) }
+    if std.sys.Env.var(TICKET_VARIABLE) is .Some(name) && queue.is_running(name)? {
+        return run_command(words, name, signals)?
+    }
+
+    let ticket = Ticket {
+        command: say_command(words),
+        folder: std.sys.Fs.resolve(".")?,
+        pid: std.sys.Process.pid(),
+        since: std.time.wall_ns(),
+        running: false,
+    }
+    let place = queue.join(ticket)?
+    defer place.leave()
+    if wait_for_turn(queue, place, signals)? is .Some(signal) {
+        return std.sys.Exit.Signal { number: signal.number().to_u8() }
+    }
+    let now = std.time.wall_ns()
+    if now - ticket.since > LOOK_EVERY_NS.to_i64() {
+        std.sys.Stdio.eprintln(say_your_turn(now - ticket.since))
+    }
+    ticket.since = now
+    ticket.running = true
+    queue.update(place, ticket)?
+    run_command(words, place.name(), signals)?
+}
+
+/// Waits until nobody is ahead, or for the signal that cuts the wait short.
+priv fn wait_for_turn(queue: Queue, place: Place, signals: std.sys.SignalWatcher) -> Option<std.sys.Signal>
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Signals }
+    fails { std.sys.IoError } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let told: Option<(u64, u32)> = .None
+    loop {
+        let ahead = queue.ahead(place)?
+        if ahead.is_empty() { return .None }
+        // Only news is worth a line: somebody left, or somebody else goes first.
+        let news: Option<(u64, u32)> = .Some((ahead.len(), ahead[0].pid))
+        if told != news {
+            std.sys.Stdio.eprintln(say_waiting(ahead, home, std.time.wall_ns()))
+            told = news
+        }
+        if std.sys.Signals.wait(signals, .Some(LOOK_EVERY_NS))? is .Some(signal) {
+            return .Some(signal)
+        }
+    }
+}
+
+/// Runs the command on this terminal and waits for it to end.
+priv fn run_command(words: Vec<str>, ticket: str, signals: std.sys.SignalWatcher) -> std.sys.Exit
+    needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Signals } fails { std.sys.IoError } {
+    let command = std.sys.argv_command(words)
+    command.env = .Some(environment(ticket))
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions {
+        stdin: .Inherit,
+        stdout: .Inherit,
+        stderr: .Inherit,
+        // Out of the terminal's group it couldn't read the keyboard, nor get Ctrl-C.
+        own_group: false,
+        reset_sigpipe: true,
+    })?
+    // Once the command has ended this only lets go of it; before that, after a failure, it kills it.
+    defer std.sys.IoChild.abort(move child)
+    loop {
+        if child.wait_within(SIGNALS_EVERY_NS)? is .Some(exit) { return exit }
+        match std.sys.Signals.try_recv(signals)? {
+            // The terminal sends Ctrl-C to the command as well, and it decides what to do.
+            .None | .Some(.Int) => {},
+            .Some(signal) => std.sys.Process.kill(child.pid().to_u64(), signal.number()) catch {
+                std.os.Errno { .. } => std.sys.Stdio.eprintln("turno: no pude pasarle la señal al comando"),
+            },
+        }
+    }
+}
+
+/// This environment, plus the running ticket's name.
+priv fn environment(ticket: str) -> Vec<str> needs { std.sys.Env } {
+    let entries: Vec<str> = []
+    for (key, value) in std.sys.Env.vars() {
+        if key != TICKET_VARIABLE { entries.push("$key=$value") }
+    }
+    entries.push("$TICKET_VARIABLE=$ticket")
+    entries
+}

@@ -1,0 +1,66 @@
+namespace turno
+
+/// The exit codes `env` and `timeout` use for their own failures, so they don't look like the
+/// command's.
+priv const TURNO_FAILED: u8 = 125
+priv const NO_SUCH_COMMAND: u8 = 127
+priv const BAD_USAGE: u8 = 2
+
+pub fn main() -> u8
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Signals } {
+    let order = read_order(std.os.args()) catch {
+        error => {
+            std.sys.Stdio.eprintln(say_order_error(error))
+            return BAD_USAGE
+        }
+    }
+    try { obey(order)? } catch {
+        TurnError.NoSuchCommand { program } => {
+            std.sys.Stdio.eprintln("turno: no encontré el comando $program. Los alias y funciones de tu shell no sirven aquí.")
+            NO_SUCH_COMMAND
+        }
+        std.sys.IoError { kind, path } => {
+            std.sys.Stdio.eprintln("turno: no pude usar la fila: $kind $path")
+            TURNO_FAILED
+        }
+    }
+}
+
+priv fn obey(order: Order) -> u8
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Signals }
+    fails { std.sys.IoError, TurnError } {
+    match order {
+        .Help => {
+            std.sys.Stdio.write_out(HELP)?
+            0
+        }
+        .Status => {
+            let everybody = Queue.open(queue_dir())?.everybody()?
+            let home = std.sys.Env.var("HOME") ?? ""
+            std.sys.Stdio.write_out(say_board(everybody, home, std.time.wall_ns()))?
+            0
+        }
+        .Run { words } => match take_turn(Queue.open(queue_dir())?, words)? {
+            .Code { code } => code,
+            .Signal { number } => end_like(number),
+            .Unknown => TURNO_FAILED,
+        }
+    }
+}
+
+/// Ends this process by the signal that ended the command. A script stops at Ctrl-C only when
+/// what it was running did too.
+priv fn end_like(signal: u8) -> u8 needs { std.sys.Process } {
+    if signal == 1 || signal == 2 || signal == 15 {
+        std.sys.Process.kill(std.sys.Process.pid().to_u64(), signal.to_i32()) catch {
+            std.os.Errno { .. } => return 128 + signal,
+        }
+    }
+    128 + signal
+}
+
+/// One line for each user. `TURNO_DIR` picks another one, for tests.
+priv fn queue_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("TURNO_DIR") is .Some(dir) { return dir }
+    std.path.join(std.sys.Env.var("HOME") ?? "/tmp", ".local/state/turno")
+}

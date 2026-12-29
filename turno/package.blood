@@ -1,0 +1,8 @@
+Package {
+    name: "turno"
+    version: "0.1.0"
+    src: "src"
+    entry: "turno.main"
+    toolchain: "0.0.26"
+    caps: [.Fs, .Env, .Stdio, .Process, .Clock]
+}

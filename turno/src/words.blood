@@ -1,0 +1,116 @@
+/// Everything turno says, in Spanish.
+namespace turno
+
+priv const SECOND: i64 = 1_000_000_000
+
+/// A longer command is cut, so that a line of the board stays a line.
+priv const LONGEST_COMMAND: u64 = 60
+
+pub const HELP: str = """
+    Uso:
+      turno COMANDO...     corre el comando cuando le toque
+      turno status         muestra qué está corriendo y quién espera
+      turno -- COMANDO...  igual que el primero, para un comando que se llame "status"
+
+    Los comandos que empiezan con turno corren de uno en uno, en orden de llegada, aunque
+    vengan de terminales distintas. Mientras espera, Ctrl-C lo saca de la fila.
+
+    """
+
+pub fn say_order_error(error: OrderError) -> str {
+    match error {
+        .NoCommand => "turno: falta el comando. Por ejemplo: turno blood test",
+        .UnknownOption { option } => "turno: no conozco la opción $option. Mira turno --help",
+        .StatusTakesNothing => "turno: status va solo. Si es un comando tuyo, usa: turno -- status ...",
+    }
+}
+
+/// `40 s`, `2 min 10 s`, `1 h 5 min`.
+pub fn say_lapse(ns: i64) -> str {
+    let seconds: i64 = if ns > 0 { ns / SECOND } else { 0 }
+    if seconds < 60 { return "$seconds s" }
+    let minutes = seconds / 60
+    if minutes < 60 { return "$minutes min ${seconds % 60} s" }
+    "${minutes / 60} h ${minutes % 60} min"
+}
+
+/// What to say while waiting. `ahead` isn't empty.
+pub fn say_waiting(ahead: Vec<Ticket>, home: str, now: i64) -> str {
+    let first = ahead[0]
+    let doing = if first.running { "lleva" } else { "espera hace" }
+    let place = if ahead.len() == 1 { "Sigues tú." } else { "Hay ${ahead.len()} antes que tú." }
+    "turno: esperando a ${short(first.command)} (${tilde(first.folder, home)}, $doing ${say_lapse(now - first.since)}). $place"
+}
+
+pub fn say_your_turn(waited: i64) -> str {
+    "turno: te toca. Esperaste ${say_lapse(waited)}."
+}
+
+/// What `turno status` shows.
+pub fn say_board(everybody: Vec<Ticket>, home: str, now: i64) -> str {
+    if everybody.is_empty() { return "No hay nada corriendo ni esperando.\n" }
+    let command_width: u64 = 0
+    let lapse_width: u64 = 0
+    let folder_width: u64 = 0
+    for ticket in everybody {
+        command_width = std.num.max(command_width, std.text.str_width(short(ticket.command)))
+        lapse_width = std.num.max(lapse_width, std.text.str_width(say_lapse(now - ticket.since)))
+        folder_width = std.num.max(folder_width, std.text.str_width(tilde(ticket.folder, home)))
+    }
+    let board = ""
+    let section = ""
+    for ticket in everybody {
+        let title = if ticket.running { "Corriendo" } else { "Esperando" }
+        if title != section {
+            if !section.is_empty() { board.push("\n") }
+            board.push("$title\n")
+            section = title
+        }
+        board.push("  ")
+        push_padded(mut board, short(ticket.command), command_width)
+        push_padded(mut board, say_lapse(now - ticket.since), lapse_width)
+        push_padded(mut board, tilde(ticket.folder, home), folder_width)
+        board.push("PID ${ticket.pid}\n")
+    }
+    board
+}
+
+/// The command as it would be typed, with quotes only where the shell needs them.
+pub fn say_command(words: Vec<str>) -> str {
+    let typed: Vec<str> = []
+    for word in words {
+        typed.push(if is_plain(word) { word.clone() } else { std.os.shell_quote(word) })
+    }
+    std.text.join(typed, " ")
+}
+
+/// Whether the shell takes the word as it is.
+priv fn is_plain(word: str) -> bool {
+    for i in 0..word.len() {
+        let plain = std.text.is_ascii_alnum(word.byte(i)) || match word.byte(i) {
+            '-' | '_' | '.' | '/' | ':' | '=' | '@' | ',' | '+' | '%' => true,
+            _ => false,
+        }
+        if !plain { return false }
+    }
+    !word.is_empty()
+}
+
+priv fn push_padded(mut line: str, text: str, width: u64) {
+    line.push(text)
+    for _ in std.text.str_width(text)..width + 3 { line.push(" ") }
+}
+
+/// The command on one line, cut if it is too long.
+priv fn short(command: str) -> str {
+    let line = command.replace("\n", " ")
+    if line.len() <= LONGEST_COMMAND { return line }
+    "${line[0..line.floor_char_boundary(LONGEST_COMMAND)]}…"
+}
+
+/// The folder with the home folder written as `~`.
+priv fn tilde(folder: str, home: str) -> str {
+    if home.is_empty() || !folder.starts_with(home) { return folder.clone() }
+    let rest = folder[home.len()..folder.len()]
+    if rest.is_empty() || rest.starts_with("/") { "~$rest" } else { folder.clone() }
+}
