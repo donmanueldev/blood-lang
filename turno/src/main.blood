@@ -3,6 +3,7 @@ namespace turno
 /// The exit codes `env` and `timeout` use for their own failures, so they don't look like the
 /// command's.
 priv const TURNO_FAILED: u8 = 125
+priv const CANT_START: u8 = 126
 priv const NO_SUCH_COMMAND: u8 = 127
 priv const BAD_USAGE: u8 = 2
 
@@ -16,11 +17,15 @@ pub fn main() -> u8
     }
     try { obey(order)? } catch {
         TurnError.NoSuchCommand { program } => {
-            std.sys.Stdio.eprintln("turno: no encontré el comando $program. Los alias y funciones de tu shell no sirven aquí.")
+            std.sys.Stdio.eprintln(say_no_such_command(program))
             NO_SUCH_COMMAND
         }
+        TurnError.CantStart { program, reason } => {
+            std.sys.Stdio.eprintln(say_cant_start(program, reason))
+            CANT_START
+        }
         std.sys.IoError { kind, path } => {
-            std.sys.Stdio.eprintln("turno: no pude usar la fila: $kind $path")
+            std.sys.Stdio.eprintln(say_queue_failed(kind, path))
             TURNO_FAILED
         }
     }

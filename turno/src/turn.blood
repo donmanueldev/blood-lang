@@ -11,8 +11,9 @@ priv const LOOK_EVERY_NS: u64 = 250_000_000
 priv const SIGNALS_EVERY_NS: u64 = 100_000_000
 
 pub enum TurnError {
-    /// The program can't be started, whatever its turn.
     NoSuchCommand { program: str },
+    /// The program is there, and the system refused to start it.
+    CantStart { program: str, reason: std.sys.IoKind },
 }
 
 /// Runs `words` when their turn comes and tells how they ended. A signal that arrives before
@@ -74,7 +75,7 @@ priv fn wait_for_turn(queue: Queue, place: Place, signals: std.sys.SignalWatcher
 
 /// Runs the command on this terminal and waits for it to end.
 priv fn run_command(words: Vec<str>, ticket: str, signals: std.sys.SignalWatcher) -> std.sys.Exit
-    needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Signals } fails { std.sys.IoError } {
+    needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Signals } fails { std.sys.IoError, TurnError } {
     let command = std.sys.argv_command(words)
     command.env = .Some(environment(ticket))
     let child = std.sys.spawn_io(command, std.sys.SpawnOptions {
@@ -84,7 +85,9 @@ priv fn run_command(words: Vec<str>, ticket: str, signals: std.sys.SignalWatcher
         // Out of the terminal's group it couldn't read the keyboard, nor get Ctrl-C.
         own_group: false,
         reset_sigpipe: true,
-    })?
+    }) catch {
+        error => fail TurnError.CantStart { program: words[0].clone(), reason: error.kind },
+    }
     // Once the command has ended this only lets go of it; before that, after a failure, it kills it.
     defer std.sys.IoChild.abort(move child)
     loop {
@@ -93,7 +96,7 @@ priv fn run_command(words: Vec<str>, ticket: str, signals: std.sys.SignalWatcher
             // The terminal sends Ctrl-C to the command as well, and it decides what to do.
             .None | .Some(.Int) => {},
             .Some(signal) => std.sys.Process.kill(child.pid().to_u64(), signal.number()) catch {
-                std.os.Errno { .. } => std.sys.Stdio.eprintln("turno: no pude pasarle la señal al comando"),
+                std.os.Errno { .. } => std.sys.Stdio.eprintln(SIGNAL_NOT_PASSED),
             },
         }
     }

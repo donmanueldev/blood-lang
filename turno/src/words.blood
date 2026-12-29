@@ -25,6 +25,20 @@ pub fn say_order_error(error: OrderError) -> str {
     }
 }
 
+pub const SIGNAL_NOT_PASSED: str = "turno: no pude pasarle la señal al comando"
+
+pub fn say_no_such_command(program: str) -> str {
+    "turno: no encontré el comando $program. Los alias y funciones de tu shell no sirven aquí."
+}
+
+pub fn say_cant_start(program: str, reason: std.sys.IoKind) -> str {
+    "turno: no pude arrancar $program: $reason"
+}
+
+pub fn say_queue_failed(kind: std.sys.IoKind, path: str) -> str {
+    "turno: no pude usar la fila: $kind $path"
+}
+
 /// `40 s`, `2 min 10 s`, `1 h 5 min`.
 pub fn say_lapse(ns: i64) -> str {
     let seconds: i64 = if ns > 0 { ns / SECOND } else { 0 }

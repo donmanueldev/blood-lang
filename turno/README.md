@@ -35,6 +35,11 @@ blood build -o ~/.local/bin/turno
 ## Good to know
 
 - Only commands started with `turno` get in line. It can't hold back the rest.
+- Don't use it for what never ends, such as a development server or tests in watch mode: it
+  would keep the turn for good.
+- It covers one command, not the whole shell line. Write `cd app && turno npm test`, or
+  `turno sh -c 'npm run build && npm test'` to give several steps one turn. Variables go first:
+  `CI=1 turno npm test`.
 - Time in line counts for whoever set a time limit. A coding agent that stops its commands after
   two minutes should run `turno` in the background.
 - Ctrl-C while waiting leaves the line. While running, the command gets it.
@@ -48,6 +53,7 @@ blood build -o ~/.local/bin/turno
 |---|---|
 | 2 | The arguments make no sense |
 | 125 | The line can't be used |
+| 126 | The command is there but can't be started |
 | 127 | There is no such command |
 | Any other | The command's own |
 
